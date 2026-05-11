@@ -32,6 +32,7 @@ export class KimiAdapter extends AIAdapter {
     this.aborted = false;
     this.permissionMode = opts?.permissionMode || 'default';
     this.fileCache = new Map();
+    this.pendingToolCalls = new Map(); // id -> { name, args }
   }
 
   async send(text) {
@@ -79,7 +80,26 @@ export class KimiAdapter extends AIAdapter {
       let stderr = '';
       let finalText = '';
       let lastSessionId = this.sessionId;
-      const messages = [];
+      let emittedCount = 0;
+
+      const setFinalText = (t) => { finalText = t; };
+
+      const processLine = (line) => {
+        if (!line) return;
+        let evt;
+        try { evt = JSON.parse(line); } catch { return; }
+        try {
+          if (evt.role === 'assistant') {
+            emitAssistant(evt, this.onEvent, setFinalText, this.pendingToolCalls);
+            emittedCount++;
+          } else if (evt.role === 'tool') {
+            handleToolResult(evt, this.onEvent, this.pendingToolCalls);
+            emittedCount++;
+          }
+        } catch {
+          // swallow per-event errors so a bad line doesn't kill the stream
+        }
+      };
 
       proc.stdout.setEncoding('utf8');
       proc.stderr.setEncoding('utf8');
@@ -90,10 +110,7 @@ export class KimiAdapter extends AIAdapter {
         while ((nl = buf.indexOf('\n')) !== -1) {
           const line = buf.slice(0, nl).trim();
           buf = buf.slice(nl + 1);
-          if (!line) continue;
-          let evt;
-          try { evt = JSON.parse(line); } catch { continue; }
-          messages.push(evt);
+          processLine(line);
         }
       });
 
@@ -111,35 +128,21 @@ export class KimiAdapter extends AIAdapter {
         reject(err);
       });
 
-      proc.on('close', async (code) => {
-        if (buf.trim()) {
-          try {
-            const evt = JSON.parse(buf.trim());
-            messages.push(evt);
-          } catch {}
-        }
+      proc.on('close', (code) => {
+        // Flush any trailing line that wasn't newline-terminated.
+        if (buf.trim()) processLine(buf.trim());
+        buf = '';
+
         if (this.aborted) {
           try { this.onEvent?.({ type: 'error', message: 'aborted' }); } catch {}
           resolve({ sessionId: lastSessionId, finalText, aborted: true });
           return;
         }
-        if (code !== 0 && messages.length === 0) {
+        if (code !== 0 && emittedCount === 0) {
           const msg = stderr.trim() || `kimi exited with code ${code}`;
           try { this.onEvent?.({ type: 'error', message: msg }); } catch {}
           reject(new Error(msg));
           return;
-        }
-
-        try {
-          for (const msg of messages) {
-            if (msg.role === 'assistant') {
-              await streamAssistant(msg, this.onEvent, (t) => { finalText = t; });
-            } else if (msg.role === 'tool') {
-              handleToolResult(msg, this.onEvent);
-            }
-          }
-        } catch (err) {
-          // ignore streaming errors
         }
 
         try { this.onEvent?.({ type: 'done', sessionId: lastSessionId }); } catch {}
@@ -156,7 +159,7 @@ export class KimiAdapter extends AIAdapter {
   }
 }
 
-async function streamAssistant(evt, onEvent, setFinalText) {
+function emitAssistant(evt, onEvent, setFinalText, pendingToolCalls) {
   const content = evt.content || [];
   const toolCalls = evt.tool_calls || [];
 
@@ -167,13 +170,13 @@ async function streamAssistant(evt, onEvent, setFinalText) {
     if (block.type === 'think' && block.think) {
       setFinalText(block.think);
       onEvent?.({ type: 'stream_block_start', kind: 'thinking', index: blockIndex });
-      await emitStreamDeltas(block.think, 'thinking', blockIndex, onEvent);
+      onEvent?.({ type: 'stream_delta', kind: 'thinking', index: blockIndex, text: block.think });
       onEvent?.({ type: 'stream_block_stop', index: blockIndex });
       blockIndex++;
     } else if (block.type === 'text' && block.text) {
       setFinalText(block.text);
       onEvent?.({ type: 'stream_block_start', kind: 'text', index: blockIndex });
-      await emitStreamDeltas(block.text, 'text', blockIndex, onEvent);
+      onEvent?.({ type: 'stream_delta', kind: 'text', index: blockIndex, text: block.text });
       onEvent?.({ type: 'stream_block_stop', index: blockIndex });
       blockIndex++;
     }
@@ -181,7 +184,7 @@ async function streamAssistant(evt, onEvent, setFinalText) {
 
   onEvent?.({ type: 'stream_message_stop' });
 
-  // finalize
+  // finalize (frontend uses this to apply markdown rendering / commit the block to history)
   for (const block of content) {
     if (block.type === 'text' && block.text) {
       onEvent?.({ type: 'stream_finalize', kind: 'text', text: block.text });
@@ -190,15 +193,31 @@ async function streamAssistant(evt, onEvent, setFinalText) {
     }
   }
 
-  // tool calls
+  // tool calls — accumulate arguments across chunks until JSON is parseable.
   for (const tc of toolCalls) {
     if (tc.type === 'function' && tc.function) {
+      let args = tc.function.arguments || '';
+      const pending = pendingToolCalls.get(tc.id);
+
+      if (pending) {
+        // Heuristic: if the new args doesn't start with { or [, treat it as an
+        // incremental delta and append. Otherwise replace with the newer (more
+        // complete) version.
+        const trimmed = args.trim();
+        if (trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+          args = pending.args + args;
+        }
+      }
+
       let input;
       try {
-        input = JSON.parse(tc.function.arguments);
+        input = JSON.parse(args);
+        pendingToolCalls.delete(tc.id);
       } catch {
-        input = tc.function.arguments;
+        pendingToolCalls.set(tc.id, { name: tc.function.name, args });
+        continue; // wait for more data
       }
+
       onEvent?.({
         type: 'tool_use',
         id: tc.id,
@@ -209,18 +228,7 @@ async function streamAssistant(evt, onEvent, setFinalText) {
   }
 }
 
-async function emitStreamDeltas(text, kind, index, onEvent) {
-  const chunkSize = kind === 'thinking' ? 4 : 2;
-  for (let i = 0; i < text.length; i += chunkSize) {
-    onEvent?.({ type: 'stream_delta', kind, index, text: text.slice(i, i + chunkSize) });
-    // yield to event loop every ~40 chars so the frontend can render progressively
-    if (i > 0 && i % 40 === 0) {
-      await new Promise((r) => setImmediate(r));
-    }
-  }
-}
-
-function handleToolResult(evt, onEvent) {
+function handleToolResult(evt, onEvent, pendingToolCalls) {
   const content = evt.content || [];
   let output = '';
   for (const block of content) {
@@ -228,6 +236,26 @@ function handleToolResult(evt, onEvent) {
       output += block.text;
     }
   }
+
+  // If the matching tool_use was never emitted (arguments incomplete), emit it
+  // now with the best-effort accumulated args so the frontend can render it.
+  const pending = pendingToolCalls.get(evt.tool_call_id);
+  if (pending) {
+    let input;
+    try {
+      input = JSON.parse(pending.args);
+    } catch {
+      input = pending.args;
+    }
+    onEvent?.({
+      type: 'tool_use',
+      id: evt.tool_call_id,
+      name: pending.name,
+      input,
+    });
+    pendingToolCalls.delete(evt.tool_call_id);
+  }
+
   onEvent?.({
     type: 'tool_result',
     toolUseId: evt.tool_call_id,

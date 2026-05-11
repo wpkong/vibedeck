@@ -288,6 +288,32 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
   box-shadow: 0 0 6px var(--accent-glow);
 }
 
+/* tab context menu */
+.tab-context-menu {
+  position: fixed;
+  z-index: 200;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  padding: 4px;
+  min-width: 140px;
+  user-select: none;
+}
+.tab-context-menu[hidden] { display: none !important; }
+.ctx-item {
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--fg);
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ctx-item:active,
+.ctx-item:hover {
+  background: var(--bg-elevated);
+}
+
 /* -------- main grid -------- */
 /* NOTE: #main extends to the viewport bottom (no safe-area inset here).
    The chat-form below already adds env(safe-area-inset-bottom) as
@@ -1039,6 +1065,32 @@ body[data-drawer="open"] #sidebar { transform: translateX(0); }
 .chat-turn-end.is-error::before,
 .chat-turn-end.is-error::after {
   background: linear-gradient(to right, transparent, rgba(239, 68, 68, 0.4), transparent);
+}
+
+/* session end divider — shows task id for debugging */
+.chat-session-end {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 8px;
+  padding: 0 4px;
+}
+.chat-session-end .session-end-line {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+  opacity: 0.5;
+}
+.chat-session-end .session-end-id {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 10px;
+  color: var(--fg-muted);
+  opacity: 0.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
 }
 
 /* edit file — diff-style snippet */

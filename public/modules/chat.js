@@ -482,7 +482,7 @@ export function upsertToolBlock(msg, opts) {
     // Append output to existing block
     const toolNameText = block.querySelector('.tool-name')?.textContent || '';
     const isBash = toolNameText === 'Bash';
-    const isRead = toolNameText === 'Read';
+    const isRead = toolNameText === 'Read' || toolNameText === 'READFILE' || toolNameText === 'ReadFile';
     if (isRead) {
       // Read tool: no output section, just mark error
       if (msg.isError) block.classList.add('chat-error');
@@ -511,7 +511,7 @@ export function upsertToolBlock(msg, opts) {
     const toolName = msg.name || 'Tool';
     const inputStr = typeof msg.input === 'string' ? msg.input : JSON.stringify(msg.input, null, 2);
     const isBash = toolName === 'Bash' && msg.input && typeof msg.input === 'object' && msg.input.command;
-    const isRead = toolName === 'Read';
+    const isRead = toolName === 'Read' || toolName === 'READFILE' || toolName === 'ReadFile';
     let inputHtml = '';
     if (isBash) {
       inputHtml = `<div class="tool-cmd"><span class="tool-cmd-label">$</span> ${escapeHtml(msg.input.command)}</div>`;
@@ -530,6 +530,15 @@ export function upsertToolBlock(msg, opts) {
       const fp = msg.input.file_path || msg.input.filePath || msg.input.path || msg.input.notebook_path;
       if (fp) {
         const full = String(fp);
+        const shown = displayPath(full);
+        roleExtra = ` <code class="tool-file" title="${escapeHtml(full)}" data-fullpath="${escapeHtml(full)}">${escapeHtml(shown)}</code>`;
+      }
+    } else if (isRead && typeof msg.input === 'string') {
+      // Kimi may emit an incomplete JSON string for READFILE arguments.
+      // Try to extract the file path with a loose regex.
+      const m = msg.input.match(/["']?(?:file_path|path)["']?\s*:\s*["']([^"']+)["']/);
+      if (m) {
+        const full = m[1];
         const shown = displayPath(full);
         roleExtra = ` <code class="tool-file" title="${escapeHtml(full)}" data-fullpath="${escapeHtml(full)}">${escapeHtml(shown)}</code>`;
       }
@@ -593,6 +602,18 @@ export function addToolResult(msg, opts) {
     );
   }
   return upsertToolBlock({ kind: 'result', ...msg }, opts);
+}
+
+export function addSessionEndDivider(taskId, opts) {
+  const el = document.createElement('div');
+  el.className = 'chat-msg chat-session-end';
+  el.innerHTML = `
+    <div class="session-end-line"></div>
+    <div class="session-end-id" title="${escapeHtml(taskId)}">${escapeHtml(taskId)}</div>
+    <div class="session-end-line"></div>`;
+  appendOrPrepend(el, opts);
+  if (!opts) scrollChatToBottom();
+  return el;
 }
 
 export function scrollChatToBottom() {

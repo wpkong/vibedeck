@@ -6,7 +6,7 @@ import { updateTabStatus, updateProviderUI } from './ui.js';
 import {
   addUser, addAssistant, addSystem, addTurnEnd, addError, addTodoList,
   addAskUserQuestion, addPermissionRequest, addPermissionDenied, addEditFile,
-  addPlanPreview,
+  addPlanPreview, addSessionEndDivider,
   upsertToolBlock, addToolUse, addToolResult, scrollChatToBottom,
   currentChatContainer,
 } from './chat.js';
@@ -257,6 +257,26 @@ export function renderChatTabs() {
       }
       setActiveSession(id);
     });
+    // Desktop right-click context menu
+    btn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      showTabContextMenu(id, e.clientX, e.clientY);
+    });
+    // Mobile long-press context menu
+    let touchTimer = null;
+    btn.addEventListener('touchstart', (e) => {
+      touchTimer = setTimeout(() => {
+        touchTimer = null;
+        const touch = e.touches[0];
+        showTabContextMenu(id, touch.clientX, touch.clientY);
+      }, 600);
+    }, { passive: true });
+    btn.addEventListener('touchend', () => {
+      if (touchTimer) { clearTimeout(touchTimer); touchTimer = null; }
+    });
+    btn.addEventListener('touchmove', () => {
+      if (touchTimer) { clearTimeout(touchTimer); touchTimer = null; }
+    });
     container.appendChild(btn);
   }
   // Session-list toggle button
@@ -354,6 +374,7 @@ export function renderEventToLog(evt, opts) {
     case 'edit_file': addEditFile(evt.filename, evt.snippet, evt.diff); break;
     case 'todo_list': addTodoList(evt.items); break;
     case 'error': addError(evt.text); break;
+    case 'session_end_divider': addSessionEndDivider(evt.taskId, opts); break;
     default: break;
   }
 }
@@ -676,10 +697,12 @@ export function handleWSMessage(msg, sessionRef) {
           isError: meta.isError,
         };
         s.events.push(evt);
+        s.events.push({ type: 'session_end_divider', taskId: sid });
         s.lastResultMeta = null;
       }
       if (isActive) {
         addTurnEnd(meta);
+        addSessionEndDivider(sid);
         setBusy(false, sid);
         loadGit();
         refreshTree();
@@ -736,9 +759,13 @@ export function handleWSMessage(msg, sessionRef) {
       break;
     }
     case 'error':
-      if (s) s.wsBusy = false;
+      if (s) {
+        s.wsBusy = false;
+        s.events.push({ type: 'session_end_divider', taskId: sid });
+      }
       if (isActive) {
         addError(msg.message || 'unknown error');
+        addSessionEndDivider(sid);
         setBusy(false, sid);
       }
       break;
@@ -941,6 +968,49 @@ document.addEventListener('keydown', (e) => {
     }
   }
 });
+
+// ---- tab context menu ----
+const tabContextMenu = document.getElementById('tab-context-menu');
+
+function showTabContextMenu(taskId, x, y) {
+  if (!tabContextMenu) return;
+  tabContextMenu.dataset.taskId = taskId;
+  tabContextMenu.hidden = false;
+  const rect = tabContextMenu.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  let left = x;
+  let top = y;
+  if (left + rect.width > vw - 8) left = vw - rect.width - 8;
+  if (top + rect.height > vh - 8) top = y - rect.height;
+  if (top < 8) top = 8;
+  tabContextMenu.style.left = `${left}px`;
+  tabContextMenu.style.top = `${top}px`;
+}
+
+function hideTabContextMenu() {
+  if (tabContextMenu) tabContextMenu.hidden = true;
+}
+
+if (tabContextMenu) {
+  tabContextMenu.addEventListener('click', (e) => {
+    const item = e.target.closest('.ctx-item');
+    if (!item) return;
+    const action = item.dataset.action;
+    const taskId = tabContextMenu.dataset.taskId;
+    if (action === 'copy-task-id' && taskId) {
+      navigator.clipboard.writeText(taskId).catch(() => {});
+    }
+    hideTabContextMenu();
+  });
+}
+
+// Dismiss menu on any click / touch / scroll outside
+document.addEventListener('click', (e) => {
+  if (!tabContextMenu || tabContextMenu.hidden) return;
+  if (!e.target.closest('#tab-context-menu')) hideTabContextMenu();
+});
+document.addEventListener('scroll', () => hideTabContextMenu(), true);
 
 // ----------------- persistence helpers -----------------
 export async function restoreFromSnapshot(savedFiles, savedSessions) {
