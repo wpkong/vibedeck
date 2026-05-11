@@ -56,6 +56,7 @@ export class ClaudeAdapter extends AIAdapter {
       env: { ...process.env, FORCE_COLOR: '0' },
       permissionMode: this.permissionMode,
       canUseTool: this._handleCanUseTool.bind(this),
+      includePartialMessages: true,
     };
 
     if (this.sessionId) options.resume = this.sessionId;

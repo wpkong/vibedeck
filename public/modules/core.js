@@ -142,8 +142,8 @@ export function adapterRole(id) {
 }
 
 export function adapterBadge(id) {
-  if (id === 'claude') return '<span class="adapter-badge badge-claude">C</span>';
-  if (id === 'deepseek') return '<span class="adapter-badge badge-ds">D</span>';
-  if (id === 'kimi') return '<span class="adapter-badge badge-kimi">K</span>';
+  if (id === 'claude') return '<span class="adapter-badge claude">C</span>';
+  if (id === 'deepseek') return '<span class="adapter-badge deepseek">D</span>';
+  if (id === 'kimi') return '<span class="adapter-badge kimi">K</span>';
   return '';
 }

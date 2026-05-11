@@ -16,6 +16,8 @@
 //   { type: 'abort' }               Abort the current turn of the attached task.
 //   { type: 'tool_approve', toolUseId, behavior?, updatedInput?, updatedPermissions? }
 //   { type: 'tool_deny',    toolUseId, message? }
+//   { type: 'plan_approve' }        Approve a pending plan (plan mode only).
+//   { type: 'plan_reject' }         Reject a pending plan (plan mode only).
 //   { type: 'ping' }
 //
 // Server → Client messages:
@@ -69,6 +71,7 @@ export function attachChatWS(server, opts = {}) {
         adapter: t.adapterId,
         busy: t.busy,
         title: t.title,
+        planState: t.planState,
       });
       t.replayInto(sink);
       t.attach(sink);
@@ -163,6 +166,23 @@ export function attachChatWS(server, opts = {}) {
         return;
       }
 
+      if (msg.type === 'plan_approve') {
+        const startedTask = task;
+        try {
+          const ok = await startedTask.approvePlan();
+          if (!ok) safeSend({ type: 'error', message: 'no pending plan' });
+        } catch (e) {
+          safeSend({ type: 'error', message: e.message || 'plan approval failed' });
+        }
+        return;
+      }
+
+      if (msg.type === 'plan_reject') {
+        const ok = task.rejectPlan();
+        if (!ok) safeSend({ type: 'error', message: 'no pending plan' });
+        return;
+      }
+
       if (msg.type === 'send') {
         const text = msg.text;
         if (!text || !text.trim()) { safeSend({ type: 'error', message: 'empty message' }); return; }
@@ -173,6 +193,10 @@ export function attachChatWS(server, opts = {}) {
         } catch (e) {
           if (e?.code === 'TURN_BUSY') {
             safeSend({ type: 'error', message: 'turn in progress' });
+          } else if (e?.code === 'PLAN_PENDING') {
+            safeSend({ type: 'error', message: 'plan pending approval — approve or reject before sending' });
+          } else if (e?.code === 'PLAN_EXECUTING') {
+            safeSend({ type: 'error', message: 'plan is being executed, please wait' });
           } else {
             // Adapter-side errors are already broadcast as `error` events via
             // Task._ingest; nothing else to do here.

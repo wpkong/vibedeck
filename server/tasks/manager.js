@@ -63,6 +63,10 @@ export class Task {
     this._adapterSink = null;
     // Idle GC timer — set when the task becomes eligible for collection.
     this._gcTimer = null;
+
+    // Plan mode state
+    this.planState = 'idle'; // 'idle' | 'pending_approval'
+    this.pendingPlan = null; // { originalText: string, planText: string } | null
   }
 
   /** Schedule GC if the task is idle (not busy and no clients). Cancelled on
@@ -145,9 +149,36 @@ export class Task {
     this._maybeScheduleGc();
   }
 
-  /** Replay the buffered events to a single sink (used when a client attaches). */
+  /** Replay the buffered events to a single sink (used when a client attaches).
+   *  Stream deltas from completed turns are collapsed so the client renders the
+   *  final text directly instead of re-animating character-by-character. */
   replayInto(sink) {
-    for (const evt of this.eventBuffer) {
+    const buf = this.eventBuffer;
+    // Find the last ongoing stream (stream_message_start with no following stop).
+    let lastMsgStart = -1;
+    for (let i = buf.length - 1; i >= 0; i--) {
+      const t = buf[i]?.type;
+      if (t === 'stream_message_stop') break;
+      if (t === 'stream_message_start') {
+        lastMsgStart = i;
+        break;
+      }
+    }
+    const ongoing = lastMsgStart !== -1;
+    const STREAM_TYPES = new Set([
+      'stream_message_start',
+      'stream_block_start',
+      'stream_delta',
+      'stream_block_stop',
+      'stream_message_stop',
+      'stream_finalize',
+    ]);
+    for (let i = 0; i < buf.length; i++) {
+      const evt = buf[i];
+      if (STREAM_TYPES.has(evt?.type)) {
+        // Skip stream events from completed turns.
+        if (!ongoing || i < lastMsgStart) continue;
+      }
       try { sink(evt); } catch {}
     }
   }
@@ -158,12 +189,68 @@ export class Task {
       e.code = 'TURN_BUSY';
       throw e;
     }
+
+    // Plan mode: first turn generates a plan, second turn (after approval) executes.
+    if (this.permissionMode === 'plan' && this.planState === 'idle') {
+      return this._sendPlanMode(text);
+    }
+
+    if (this.permissionMode === 'plan' && this.planState === 'pending_approval') {
+      const e = new Error('plan pending approval');
+      e.code = 'PLAN_PENDING';
+      throw e;
+    }
+
+    if (this.permissionMode === 'plan' && this.planState === 'executing') {
+      const e = new Error('plan executing');
+      e.code = 'PLAN_EXECUTING';
+      throw e;
+    }
+
+    return this._executeSend(text);
+  }
+
+  /** Generate a plan without executing tools. */
+  async _sendPlanMode(text) {
     this._cancelGc();
     const adapter = this.ensureAdapter();
     this.busy = true;
 
-    // Echo the user message into the buffer + broadcast so all attached
-    // clients render it consistently.
+    // Echo the original user message so all clients render it.
+    this._ingest({ type: 'user', text, sessionId: this.sessionId });
+
+    const planPrompt = this._buildPlanPrompt(text);
+    const turnStart = Date.now();
+    let result = null;
+    try {
+      result = await adapter.send(planPrompt);
+    } catch (e) {
+      this._ingest({ type: 'error', message: e.message || String(e), sessionId: this.sessionId });
+    } finally {
+      this.busy = false;
+      this.planState = 'pending_approval';
+      this.pendingPlan = { originalText: text, planText: result?.finalText || '' };
+      this._ingest({
+        type: 'plan_preview',
+        originalText: text,
+        planText: result?.finalText || '',
+        sessionId: result?.sessionId || this.sessionId,
+      });
+      this._ingest({
+        type: 'turn_done',
+        sessionId: result?.sessionId || this.sessionId,
+        durationMs: Date.now() - turnStart,
+        aborted: Boolean(result?.aborted),
+      });
+    }
+  }
+
+  /** Execute a normal turn (used after plan approval or in non-plan modes). */
+  async _executeSend(text) {
+    this._cancelGc();
+    const adapter = this.ensureAdapter();
+    this.busy = true;
+
     this._ingest({ type: 'user', text, sessionId: this.sessionId });
 
     const turnStart = Date.now();
@@ -181,6 +268,74 @@ export class Task {
         aborted: Boolean(result?.aborted),
       });
     }
+  }
+
+  _buildPlanPrompt(originalText) {
+    return `You are in PLAN MODE. Please analyze the following user request and produce a detailed step-by-step execution plan. Do NOT use any tools, do NOT read or write files, do NOT run commands. Only describe what you would do.
+
+User request: ${originalText}
+
+Please format your response as a clear numbered list of steps, including:
+- Files you will read or modify
+- Tools/commands you will use
+- Expected outcomes
+
+Your plan:`;
+  }
+
+  _buildExecutePrompt(originalText, planText) {
+    return `The user has approved the following plan. Please execute it step by step now.
+
+Plan:
+${planText}
+
+Original request: ${originalText}
+
+Proceed with execution.`;
+  }
+
+  async approvePlan() {
+    if (this.planState !== 'pending_approval' || !this.pendingPlan) return false;
+    const { originalText, planText } = this.pendingPlan;
+    this.pendingPlan = null;
+    this.planState = 'executing';
+
+    // Temporarily switch to acceptEdits so file edits auto-approve while still
+    // requiring explicit permission for Bash and other dangerous tools.
+    const savedMode = this.adapter?.permissionMode;
+    if (this.adapter) this.adapter.permissionMode = 'acceptEdits';
+
+    this._cancelGc();
+    const adapter = this.ensureAdapter();
+    this.busy = true;
+
+    const executePrompt = this._buildExecutePrompt(originalText, planText);
+    const turnStart = Date.now();
+    let result = null;
+    try {
+      result = await adapter.send(executePrompt);
+    } catch (e) {
+      this._ingest({ type: 'error', message: e.message || String(e), sessionId: this.sessionId });
+    } finally {
+      this.busy = false;
+      this.planState = 'idle';
+      if (this.adapter) this.adapter.permissionMode = savedMode;
+      this._ingest({
+        type: 'turn_done',
+        sessionId: result?.sessionId || this.sessionId,
+        durationMs: Date.now() - turnStart,
+        aborted: Boolean(result?.aborted),
+      });
+    }
+    return true;
+  }
+
+  rejectPlan() {
+    if (this.planState !== 'pending_approval') return false;
+    this.planState = 'idle';
+    this.pendingPlan = null;
+    this._ingest({ type: 'plan_rejected', sessionId: this.sessionId });
+    return true;
   }
 
   abort() {
@@ -230,6 +385,7 @@ export class Task {
       sessionId: this.sessionId,
       title: this.title,
       busy: this.busy,
+      planState: this.planState,
       createdAt: this.createdAt,
       lastActiveAt: this.lastActiveAt,
       hasAdapter: Boolean(this.adapter),

@@ -304,6 +304,61 @@ export function addPermissionDenied(text, toolInput) {
   return el;
 }
 
+export function addPlanPreview(planText, onApprove, onReject) {
+  const el = document.createElement('div');
+  el.className = 'chat-msg chat-plan-preview';
+
+  const html = `
+    <div class="chat-role">📋 执行计划</div>
+    <div class="plan-preview-body">
+      <div class="plan-preview-text"></div>
+      <div class="plan-preview-actions">
+        <button class="plan-btn plan-approve">✅ 批准执行</button>
+        <button class="plan-btn plan-reject">❌ 拒绝</button>
+      </div>
+    </div>`;
+  el.innerHTML = html;
+
+  const textEl = el.querySelector('.plan-preview-text');
+  textEl.innerHTML = renderMarkdown(planText);
+
+  const approveBtn = el.querySelector('.plan-approve');
+  const rejectBtn = el.querySelector('.plan-reject');
+
+  approveBtn.addEventListener('click', () => {
+    approveBtn.disabled = true;
+    rejectBtn.disabled = true;
+    approveBtn.textContent = '已批准';
+    if (onApprove) {
+      onApprove();
+    } else {
+      // Fallback for replayed plans: use active session's WS
+      const s = activeSession();
+      if (s && s.ws && s.ws.readyState === 1) {
+        s.ws.send(JSON.stringify({ type: 'plan_approve' }));
+      }
+    }
+  });
+
+  rejectBtn.addEventListener('click', () => {
+    approveBtn.disabled = true;
+    rejectBtn.disabled = true;
+    rejectBtn.textContent = '已拒绝';
+    if (onReject) {
+      onReject();
+    } else {
+      const s = activeSession();
+      if (s && s.ws && s.ws.readyState === 1) {
+        s.ws.send(JSON.stringify({ type: 'plan_reject' }));
+      }
+    }
+  });
+
+  currentChatContainer().appendChild(el);
+  scrollChatToBottom();
+  return el;
+}
+
 export function addEditFile(filename, snippet, diff) {
   const el = document.createElement('div');
   el.className = 'chat-msg';
@@ -425,9 +480,16 @@ export function upsertToolBlock(msg, opts) {
 
   if (isResult && block) {
     // Append output to existing block
+    const toolNameText = block.querySelector('.tool-name')?.textContent || '';
+    const isBash = toolNameText === 'Bash';
+    const isRead = toolNameText === 'Read';
+    if (isRead) {
+      // Read tool: no output section, just mark error
+      if (msg.isError) block.classList.add('chat-error');
+      return block;
+    }
     const body = block.querySelector('.chat-body');
     const out = (msg.output || '').toString();
-    const isBash = block.querySelector('.tool-name')?.textContent === 'Bash';
     const outHtml = isBash
       ? `<pre><code>${highlightToolCode(out, 'bash')}</code></pre>`
       : `<pre><code>${highlightToolCode(out)}</code></pre>`;
@@ -435,8 +497,10 @@ export function upsertToolBlock(msg, opts) {
     details.className = 'tool-section';
     details.innerHTML = `<summary>${msg.isError ? '⚠ 输出（错误）' : '输出'}</summary>${outHtml}`;
     body.appendChild(details);
-    // Ensure the tool block is expanded so user sees the output
-    block.querySelector('.tool-details')?.setAttribute('open', '');
+    if (!isBash) {
+      // Non-Bash: expand the whole tool block so user sees the output
+      block.querySelector('.tool-details')?.setAttribute('open', '');
+    }
     if (msg.isError) block.classList.add('chat-error');
   } else if (!isResult) {
     // Create new tool_use block — expand this one, collapse previous
@@ -446,8 +510,10 @@ export function upsertToolBlock(msg, opts) {
     if (msg.id) block.dataset.toolUseId = msg.id;
     const toolName = msg.name || 'Tool';
     const inputStr = typeof msg.input === 'string' ? msg.input : JSON.stringify(msg.input, null, 2);
+    const isBash = toolName === 'Bash' && msg.input && typeof msg.input === 'object' && msg.input.command;
+    const isRead = toolName === 'Read';
     let inputHtml = '';
-    if (toolName === 'Bash' && msg.input && typeof msg.input === 'object' && msg.input.command) {
+    if (isBash) {
       inputHtml = `<div class="tool-cmd"><span class="tool-cmd-label">$</span> ${escapeHtml(msg.input.command)}</div>`;
       if (msg.input.description) {
         inputHtml += `<div class="tool-cmd-desc">${escapeHtml(msg.input.description)}</div>`;
@@ -468,14 +534,22 @@ export function upsertToolBlock(msg, opts) {
         roleExtra = ` <code class="tool-file" title="${escapeHtml(full)}" data-fullpath="${escapeHtml(full)}">${escapeHtml(shown)}</code>`;
       }
     }
+    // Bash: show command directly; Read: no body; others: wrap input in a collapsible section
+    let bodyHtml = '';
+    if (isBash) {
+      bodyHtml = inputHtml;
+    } else if (!isRead) {
+      bodyHtml = `<details class="tool-section">
+           <summary>输入</summary>
+           ${inputHtml}
+         </details>`;
+    }
+    const icon = isRead ? '📄' : '🔧';
     block.innerHTML = `
       <details class="tool-details" open>
-        <summary class="chat-role">🔧 <span class="tool-name"></span>${roleExtra}</summary>
+        <summary class="chat-role">${icon} <span class="tool-name"></span>${roleExtra}</summary>
         <div class="chat-body">
-          <details class="tool-section">
-            <summary>输入</summary>
-            ${inputHtml}
-          </details>
+          ${bodyHtml}
         </div>
       </details>`;
     block.querySelector('.tool-name').textContent = toolName;

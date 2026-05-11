@@ -982,6 +982,7 @@ body[data-drawer="open"] #sidebar { transform: translateX(0); }
   white-space: pre-wrap;
   word-break: break-all;
   border: 1px solid var(--border);
+  margin-bottom: 6px;
 }
 .tool-cmd-label {
   color: var(--ok);
@@ -1344,6 +1345,86 @@ body.light .edit-line.add .edit-line-code { color: var(--ok); }
   background: var(--bg-elevated);
   color: var(--danger);
   border-color: rgba(239, 68, 68, 0.3);
+}
+
+/* plan preview */
+.chat-plan-preview {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-2);
+  padding: 10px 12px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+  max-width: 90%;
+}
+.chat-plan-preview .chat-role {
+  font-size: 11px;
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+.plan-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.plan-preview-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg);
+  max-height: 400px;
+  overflow: auto;
+}
+.plan-preview-text ol,
+.plan-preview-text ul {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+.plan-preview-text li {
+  margin: 4px 0;
+}
+.plan-preview-text code {
+  background: var(--bg);
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.plan-preview-text pre {
+  background: var(--bg);
+  padding: 8px;
+  border-radius: 6px;
+  overflow: auto;
+}
+.plan-preview-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.plan-btn {
+  padding: 6px 14px;
+  font-size: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  font-weight: 500;
+  transition: all 0.15s ease;
+}
+.plan-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.plan-approve {
+  background: rgba(34, 197, 94, 0.15);
+  color: var(--ok);
+  border-color: rgba(34, 197, 94, 0.3);
+}
+.plan-approve:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.25);
+}
+.plan-reject {
+  background: transparent;
+  color: var(--fg-muted);
+}
+.plan-reject:hover:not(:disabled) {
+  background: var(--bg-elevated);
 }
 
 /* ask user question — options */

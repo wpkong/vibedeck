@@ -6,6 +6,7 @@ import { updateTabStatus, updateProviderUI } from './ui.js';
 import {
   addUser, addAssistant, addSystem, addTurnEnd, addError, addTodoList,
   addAskUserQuestion, addPermissionRequest, addPermissionDenied, addEditFile,
+  addPlanPreview,
   upsertToolBlock, addToolUse, addToolResult, scrollChatToBottom,
   currentChatContainer,
 } from './chat.js';
@@ -348,6 +349,8 @@ export function renderEventToLog(evt, opts) {
     case 'permission_request': addPermissionRequest(evt, opts); break;
     case 'permission_denied': addPermissionDenied(evt.text, evt.toolInput, opts); break;
     case 'ask_user_question': addAskUserQuestion(evt.questions, evt.toolUseId, opts); break;
+    case 'plan_preview': addPlanPreview(evt.planText); break;
+    case 'plan_rejected': addSystem('计划已被拒绝'); break;
     case 'edit_file': addEditFile(evt.filename, evt.snippet, evt.diff); break;
     case 'todo_list': addTodoList(evt.items); break;
     case 'error': addError(evt.text); break;
@@ -502,7 +505,8 @@ export function handleWSMessage(msg, sessionRef) {
           sessionRef.id = msg.taskId;
         }
         s.wsConnected = true;
-        s.wsBusy = msg.busy || false;
+        const planBusy = msg.planState === 'pending_approval' || msg.planState === 'executing';
+        s.wsBusy = msg.busy || planBusy;
         if (msg.sessionId) s.sessionId = msg.sessionId;
         if (msg.adapter) s.adapter = msg.adapter;
         if (msg.title) s.title = msg.title;
@@ -700,6 +704,37 @@ export function handleWSMessage(msg, sessionRef) {
       if (s) s.events.push({ type: 'ask_user_question', questions: msg.questions, toolUseId: msg.toolUseId });
       if (isActive) addAskUserQuestion(msg.questions, msg.toolUseId);
       break;
+    case 'plan_preview': {
+      if (s) {
+        s.events.push({ type: 'plan_preview', planText: msg.planText, originalText: msg.originalText });
+        s.wsBusy = false;
+      }
+      if (isActive) {
+        setBusy(false, sid);
+        addPlanPreview(msg.planText, () => {
+          if (s && s.ws && s.ws.readyState === 1) {
+            s.ws.send(JSON.stringify({ type: 'plan_approve' }));
+            setBusy(true, s.id);
+          }
+        }, () => {
+          if (s && s.ws && s.ws.readyState === 1) {
+            s.ws.send(JSON.stringify({ type: 'plan_reject' }));
+          }
+        });
+      }
+      break;
+    }
+    case 'plan_rejected': {
+      if (s) {
+        s.events.push({ type: 'plan_rejected' });
+        s.wsBusy = false;
+      }
+      if (isActive) {
+        setBusy(false, sid);
+        addSystem('计划已被拒绝');
+      }
+      break;
+    }
     case 'error':
       if (s) s.wsBusy = false;
       if (isActive) {

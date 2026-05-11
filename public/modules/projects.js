@@ -130,13 +130,18 @@ export async function selectProject(id) {
   state.openFiles = [];
   state.activeKey = null;
   state.previewKey = null;
-  // Close all per-session websockets when switching projects.
+  // Close all per-session websockets when switching projects, and detach
+  // their chatRoot DOM nodes so messages from the previous project's tabs
+  // don't bleed into the new project's chat log.
   for (const s of state.sessions.values()) {
     if (s.ws) { try { s.ws.close(); } catch {} s.ws = null; }
     if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null; }
+    if (s.chatRoot) { try { s.chatRoot.remove(); } catch {} s.chatRoot = null; }
   }
   state.sessions = new Map();
   state.activeSessionId = null;
+  // Belt and suspenders: ensure no orphan chat content lingers in the DOM.
+  $('#chat-log').innerHTML = '';
   state.availableSessions = [];
   state.gitRepos = [];
   localStorage.setItem('web-vibe:last-project', id);
