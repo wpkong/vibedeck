@@ -1,0 +1,102 @@
+// VibeDeck server entry. Express + ws on the same port.
+import express from 'express';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import projects from './routes/projects.js';
+import files from './routes/files.js';
+import git from './routes/git.js';
+import history from './routes/history.js';
+import filesystem from './routes/filesystem.js';
+import { projectsRouter as tasksOnProjects, byIdRouter as tasksById } from './routes/tasks.js';
+import { attachChatWS } from './routes/chat.js';
+import { loadConfig, getProject } from './config.js';
+import { listAdapters } from './adapters/index.js';
+import { setProjectResolver, hydrateFromDisk } from './tasks/manager.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
+
+export function createApp() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  // Request timing log — helps diagnose slow endpoints
+  app.use((req, res, next) => {
+    const start = Date.now();
+    res.on('finish', () => {
+      const dt = Date.now() - start;
+      if (req.path.startsWith('/api/')) {
+        const slow = dt > 500 ? ' ⚠ SLOW' : '';
+        console.log(`[vibe] ${res.statusCode} ${req.method} ${req.originalUrl}  ${dt}ms${slow}`);
+      }
+    });
+    next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, adapters: listAdapters() });
+  });
+
+  app.use('/api/projects', projects);
+  app.use('/api/projects/:id/files', files);
+  app.use('/api/projects/:id/git', git);
+  app.use('/api/projects/:id', history);
+  app.use('/api/projects/:id', tasksOnProjects);
+  app.use('/api/tasks', tasksById);
+  app.use('/api/fs', filesystem);
+
+  app.use(express.static(PUBLIC_DIR, { index: 'index.html', extensions: ['html'] }));
+
+  // SPA fallback for any unknown GET that isn't /api/*
+  app.get(/^\/(?!api\/|ws$).*/, (_req, res) => {
+    res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  });
+
+  return app;
+}
+
+export async function startServer(opts = {}) {
+  const cfg = loadConfig();
+
+  const envPort = process.env.WEB_VIBE_PORT ? Number(process.env.WEB_VIBE_PORT) : null;
+  const PORT = opts.port ?? envPort ?? cfg.port ?? 5174;
+  const HOST = opts.host ?? process.env.WEB_VIBE_HOST ?? '0.0.0.0';
+
+  if (opts.defaultAdapter) {
+    cfg.defaultAdapter = opts.defaultAdapter;
+    const { saveConfig } = await import('./config.js');
+    saveConfig(cfg);
+  }
+
+  // TaskManager needs a way to look up project records by id (used both at
+  // hydrate time and on every createTask). Wire it up before hydrating.
+  setProjectResolver((id) => getProject(id));
+  const restored = hydrateFromDisk();
+
+  const app = createApp();
+  const server = http.createServer(app);
+  attachChatWS(server);
+
+  return new Promise((resolve) => {
+    server.listen(PORT, HOST, () => {
+      const adapters = listAdapters();
+      const available = adapters.filter((a) => a.available).map((a) => a.label).join(', ') || '(none)';
+      console.log(`[vibe] listening on http://${HOST}:${PORT}`);
+      console.log(`[vibe] adapters available: ${available}`);
+      if (restored > 0) console.log(`[vibe] hydrated ${restored} task(s) from ~/.vibedeck/tasks.json`);
+      if (cfg.projects.length === 0) {
+        console.log('[vibe] no projects configured yet — add one in the UI');
+      } else {
+        console.log(`[vibe] ${cfg.projects.length} project(s) registered`);
+      }
+      resolve({ server, port: PORT, host: HOST });
+    });
+  });
+}
+
+// When run directly (not imported), start with defaults
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  startServer();
+}

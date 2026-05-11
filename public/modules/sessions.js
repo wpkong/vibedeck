@@ -1,0 +1,942 @@
+import {
+  api, state, $, $$, escapeHtml, formatRelativeTime, formatBytes, storageKey,
+  activeSession, adapterLabel, adapterBadge,
+} from './core.js';
+import { updateTabStatus, updateProviderUI } from './ui.js';
+import {
+  addUser, addAssistant, addSystem, addTurnEnd, addError, addTodoList,
+  addAskUserQuestion, addPermissionRequest, addPermissionDenied, addEditFile,
+  upsertToolBlock, addToolUse, addToolResult, scrollChatToBottom,
+  currentChatContainer,
+} from './chat.js';
+import { renderMarkdown, stripIdeTags, looksLikeFilePath } from './markdown.js';
+import { loadTree, refreshTree, openFile, openDiff, closeOpen, renderTabs, renderActiveFile, refreshActiveFile } from './files.js';
+import { loadGit } from './git.js';
+import { persistFileState, persistSessionState } from './persistence.js';
+
+// ----------------- chat history (lazy load) -----------------
+const HISTORY_PAGE = 150;
+
+export async function loadSessionList() {
+  if (!state.current) return;
+  try {
+    const r = await api(`/api/projects/${state.current}/sessions`);
+    state.availableSessions = r.sessions || [];
+    renderSessionList();
+  } catch (e) {
+    console.error('loadSessionList failed', e);
+    state.availableSessions = [];
+    renderSessionList();
+  }
+}
+
+export function renderSessionList() {
+  const ul = $('#session-list-items');
+  if (!ul) return;
+  ul.innerHTML = '';
+  if (!state.availableSessions.length) {
+    const empty = document.createElement('li');
+    empty.className = 'muted';
+    empty.style.cursor = 'default';
+    empty.textContent = '还没有任何对话 — 点 + 新对话 开始一段。';
+    ul.appendChild(empty);
+    return;
+  }
+  for (const s of state.availableSessions) {
+    const li = document.createElement('li');
+    li.dataset.id = s.id;
+    li.innerHTML = `
+      <div class="session-title"></div>
+      <div class="session-meta">
+        <span class="ts"></span>
+        <span class="msgs"></span>
+        <span class="size muted"></span>
+      </div>
+    `;
+    const ad = adapterBadge(s.adapter || '');
+    li.querySelector('.session-title').innerHTML = (ad ? ad + ' ' : '') + escapeHtml(s.title || '(无标题)');
+    li.querySelector('.ts').textContent = formatRelativeTime(s.lastTs || s.mtime);
+    li.querySelector('.msgs').textContent = s.messageCount != null ? `${s.messageCount} 条` : '';
+    li.querySelector('.size').textContent = formatBytes(s.size);
+    li.addEventListener('click', () => openHistorySessionTab(s));
+    ul.appendChild(li);
+  }
+}
+
+export function showSessionList() {
+  hidePinnedContext();
+  $('#session-list').hidden = false;
+  $('#chat-active').hidden = true;
+}
+
+export function showActiveChat() {
+  $('#session-list').hidden = true;
+  $('#chat-active').hidden = false;
+}
+
+export async function openHistorySessionTab(entry) {
+  const existingTaskId = entry.taskId;
+  if (existingTaskId && state.sessions.has(existingTaskId)) {
+    setActiveSession(existingTaskId);
+    try {
+      await connectSessionWS(existingTaskId);
+    } catch (e) {
+      console.error('openHistorySessionTab reconnect failed', e);
+    }
+    showActiveChat();
+    return;
+  }
+  // Create a task backed by the existing sessionId so the adapter resumes.
+  const payload = { adapter: entry.adapter || state.currentAdapter, sessionId: entry.id };
+  try {
+    const t = await api(`/api/projects/${state.current}/tasks`, { method: 'POST', body: payload });
+    const s = newSessionEntry(t.id, false);
+    s.sessionId = entry.id;
+    s.adapter = entry.adapter || state.currentAdapter;
+    s.title = entry.title || '历史对话';
+    state.sessions.set(t.id, s);
+    setActiveSession(t.id);
+    try {
+      await connectSessionWS(t.id);
+    } catch (e) {
+      closeSessionTab(t.id);
+      throw e;
+    }
+    showActiveChat();
+    renderChatTabs();
+    // Load history into the tab
+    await refreshSessionMessages(t.id);
+  } catch (e) {
+    addError('打开历史对话失败: ' + e.message);
+  }
+}
+
+export async function openTaskTab(taskId) {
+  try {
+    const t = await api(`/api/tasks/${taskId}`);
+    if (!t || !t.id) throw new Error('task not found');
+    const s = newSessionEntry(t.id, false);
+    s.sessionId = t.sessionId || null;
+    s.adapter = t.adapter || state.currentAdapter;
+    s.title = t.title || '对话';
+    s.busy = t.busy || false;
+    state.sessions.set(t.id, s);
+    setActiveSession(t.id);
+    try {
+      await connectSessionWS(t.id);
+    } catch (e) {
+      closeSessionTab(s.id);
+      throw e;
+    }
+    showActiveChat();
+    renderChatTabs();
+    await refreshSessionMessages(t.id);
+  } catch (e) {
+    console.error('openTaskTab failed', e);
+  }
+}
+
+export function newSessionEntry(id, isNew) {
+  return {
+    id,
+    sessionId: null,
+    adapter: state.currentAdapter,
+    isNew,
+    title: '新对话',
+    events: [],
+    history: { total: 0, start: 0, end: 0, loading: false },
+    streamBlocks: new Map(),
+    ws: null,
+    wsBusy: false,
+    wsConnected: false,
+    reconnectTimer: null,
+    reconnectDelay: 1000,
+    pendingCreate: null,
+    lastResultMeta: null,
+    chatRoot: null,
+  };
+}
+
+export async function makeNewSessionTab() {
+  const id = crypto.randomUUID();
+  const s = newSessionEntry(id, true);
+  s.pendingCreate = { adapter: state.currentAdapter, sessionId: null };
+  state.sessions.set(id, s);
+  setActiveSession(id);
+  showActiveChat();
+  renderChatTabs();
+  try {
+    await connectSessionWS(id);
+  } catch (e) {
+    console.error('makeNewSessionTab connect failed', e);
+    closeSessionTab(s.id);
+  }
+}
+
+export function setActiveSession(id) {
+  const oldS = activeSession();
+  if (oldS && oldS.chatRoot) {
+    oldS.chatRoot.style.display = 'none';
+  }
+  state.activeSessionId = id;
+  const newS = activeSession();
+  showActiveChat();
+  renderChatTabs();
+  if (newS) {
+    if (!newS.chatRoot) {
+      newS.chatRoot = document.createElement('div');
+      newS.chatRoot.className = 'session-chat-root';
+      newS.chatRoot.dataset.sessionId = newS.id;
+      $('#chat-log').appendChild(newS.chatRoot);
+    }
+    newS.chatRoot.style.display = '';
+    const needsRender = !newS.chatRoot.hasChildNodes() || newS.events.length !== (newS._renderedCount || 0);
+    if (needsRender) {
+      renderActiveSession();
+    }
+    requestAnimationFrame(() => {
+      scrollChatToBottom();
+      pinLastUserMessage();
+    });
+  } else {
+    $('#chat-log').innerHTML = '';
+  }
+  updateProviderUI();
+  persistSessionState();
+  requestAnimationFrame(() => pinLastUserMessage());
+}
+
+export function closeSessionTab(id) {
+  const s = state.sessions.get(id);
+  if (s) {
+    if (s.ws) { try { s.ws.close(); } catch {} s.ws = null; }
+    if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null; }
+    if (s.chatRoot) { s.chatRoot.remove(); s.chatRoot = null; }
+    state.sessions.delete(id);
+  }
+  if (state.activeSessionId === id || !state.sessions.has(state.activeSessionId)) {
+    const remaining = Array.from(state.sessions.keys());
+    state.activeSessionId = remaining.length ? remaining[remaining.length - 1] : null;
+    if (state.activeSessionId) {
+      setActiveSession(state.activeSessionId);
+    } else {
+      showSessionList();
+      $('#chat-log').innerHTML = '';
+    }
+  }
+  renderChatTabs();
+  persistSessionState();
+}
+
+export function renderChatTabs() {
+  const container = $('#chat-tabs');
+  if (!container) return;
+  container.innerHTML = '';
+  for (const [id, s] of state.sessions) {
+    const btn = document.createElement('button');
+    btn.className = 'chat-tab' + (id === state.activeSessionId ? ' active' : '');
+    btn.dataset.id = id;
+    const label = document.createElement('span');
+    label.className = 'tab-label';
+    label.textContent = s.title || '新对话';
+    const dot = document.createElement('span');
+    dot.className = 'tab-status-dot';
+    const close = document.createElement('span');
+    close.className = 'tab-close';
+    close.textContent = '×';
+    close.title = '关闭';
+    btn.appendChild(dot);
+    btn.appendChild(label);
+    btn.appendChild(close);
+    btn.addEventListener('click', (e) => {
+      if (e.target.closest('.tab-close')) {
+        e.stopPropagation();
+        closeSessionTab(id);
+        return;
+      }
+      setActiveSession(id);
+    });
+    container.appendChild(btn);
+  }
+  // Session-list toggle button
+  const listBtn = document.createElement('button');
+  listBtn.className = 'chat-tab list-btn';
+  listBtn.title = '对话列表';
+  listBtn.textContent = '📋';
+  listBtn.addEventListener('click', () => showSessionList());
+  container.appendChild(listBtn);
+  for (const id of state.sessions.keys()) updateTabStatus(id);
+}
+
+export function renderActiveSession() {
+  const s = activeSession();
+  if (!s) return;
+  if (!s.chatRoot) {
+    s.chatRoot = document.createElement('div');
+    s.chatRoot.className = 'session-chat-root';
+    s.chatRoot.dataset.sessionId = s.id;
+    $('#chat-log').appendChild(s.chatRoot);
+  }
+  s.chatRoot.innerHTML = '';
+  for (const evt of s.events) {
+    renderEventToLog(evt);
+  }
+  s._renderedCount = s.events.length;
+  requestAnimationFrame(() => {
+    scrollChatToBottom();
+    pinLastUserMessage();
+  });
+}
+
+export function renderHistoryHeader(s) {
+  if (!s || !s.history) return;
+  const header = $('#chat-history-header');
+  if (!header) return;
+  const { total, start, end } = s.history;
+  if (total <= 0) {
+    header.innerHTML = '';
+    return;
+  }
+  header.innerHTML = `
+    <div class="history-meta">${start + 1}-${end} / ${total}</div>
+    <button class="history-load-more" ${start <= 0 ? 'disabled' : ''}>加载更早</button>
+  `;
+  const btn = header.querySelector('.history-load-more');
+  if (btn && !btn.disabled) {
+    btn.addEventListener('click', loadOlderHistory);
+  }
+}
+
+export async function loadOlderHistory() {
+  const s = activeSession();
+  if (!s || !s.sessionId || s.history.loading || s.history.start <= 0) return;
+  s.history.loading = true;
+  const before = s.history.start;
+  try {
+    const r = await api(`/api/projects/${state.current}/history?session=${encodeURIComponent(s.sessionId)}&before=${before}&limit=${HISTORY_PAGE}`);
+    const messages = r.messages || [];
+    if (messages.length) {
+      const scrollBottom = $('#chat-log').scrollHeight - $('#chat-log').scrollTop;
+      const container = currentChatContainer();
+      const beforeEl = container.firstChild;
+      // Prepend in reverse order so first old message ends up on top
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i];
+        renderEventToLog(msg, { prepend: true, before: beforeEl });
+      }
+      s.history.start = r.start;
+      s.history.end = r.end;
+      $('#chat-log').scrollTop = $('#chat-log').scrollHeight - scrollBottom;
+    }
+  } catch (e) {
+    console.error('loadOlderHistory failed', e);
+  } finally {
+    s.history.loading = false;
+    renderHistoryHeader(s);
+  }
+}
+
+export function renderEventToLog(evt, opts) {
+  switch (evt.type) {
+    case 'user': addUser(evt.text, opts); break;
+    case 'assistant': addAssistant(evt.text, 'assistant', opts); break;
+    case 'thinking': addAssistant(evt.text, 'thinking', opts); break;
+    case 'system': addSystem(evt.text, opts); break;
+    case 'turn_end': addTurnEnd(evt, opts); break;
+    case 'tool_use': addToolUse(evt, opts); break;
+    case 'tool_result': addToolResult(evt, opts); break;
+    case 'permission_request': addPermissionRequest(evt, opts); break;
+    case 'permission_denied': addPermissionDenied(evt.text, evt.toolInput, opts); break;
+    case 'ask_user_question': addAskUserQuestion(evt.questions, evt.toolUseId, opts); break;
+    case 'edit_file': addEditFile(evt.filename, evt.snippet, evt.diff); break;
+    case 'todo_list': addTodoList(evt.items); break;
+    case 'error': addError(evt.text); break;
+    default: break;
+  }
+}
+
+export function recordEvent(sessionId, evt) {
+  const s = state.sessions.get(sessionId);
+  if (s) s.events.push(evt);
+}
+
+export async function refreshSessionMessages(taskId) {
+  const s = state.sessions.get(taskId);
+  if (!s || s.isNew) return;
+  if (!s.sessionId) return;
+  try {
+    const r = await api(`/api/projects/${state.current}/history?session=${encodeURIComponent(s.sessionId)}&limit=${HISTORY_PAGE}`);
+    s.history = { total: r.total, start: r.start, end: r.end, loading: false };
+    s.events = r.messages || [];
+    if (state.activeSessionId === taskId) {
+      renderActiveSession();
+      updateProviderUI();
+      requestAnimationFrame(() => pinLastUserMessage());
+    }
+  } catch (e) {
+    addError('刷新消息失败: ' + e.message);
+  }
+}
+
+// ----------------- websocket -----------------
+export function connectSessionWS(sessionId) {
+  const s = state.sessions.get(sessionId);
+  if (!s) return Promise.reject(new Error('no session'));
+  if (s.ws && s.ws.readyState === 1 && s.wsConnected) return Promise.resolve();
+  if (s.ws) { try { s.ws.close(); } catch {} s.ws = null; }
+  if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null; }
+  if (!state.current) return Promise.reject(new Error('no project'));
+
+  return new Promise((resolve, reject) => {
+    const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${wsProto}//${location.host}/ws`);
+    s.ws = ws;
+    s.wsConnected = false;
+    updateTabStatus(s.id);
+
+    const sessionRef = { id: sessionId };
+    let resolved = false;
+    let handshaked = false;
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'attach', taskId: sessionId }));
+    };
+    ws.onmessage = (ev) => {
+      let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+
+      if (!handshaked) {
+        if (msg.type === 'task_attached') {
+          handshaked = true;
+          s.wsConnected = true;
+          s.reconnectDelay = 1000;
+          updateTabStatus(s.id);
+          if (!resolved) { resolved = true; resolve(); }
+          handleWSMessage(msg, sessionRef);
+          return;
+        }
+        if (msg.type === 'error' && msg.message === 'task not found') {
+          ws.send(JSON.stringify({
+            type: 'create',
+            projectId: state.current,
+            adapter: s.adapter || state.currentAdapter,
+            sessionId: s.sessionId || null,
+          }));
+          return;
+        }
+      }
+      handleWSMessage(msg, sessionRef);
+    };
+    ws.onclose = () => {
+      if (s) {
+        s.wsConnected = false;
+        s.wsBusy = false;
+        updateTabStatus(s.id);
+        if (s.id === state.activeSessionId) {
+          $('#btn-send').disabled = false;
+          $('#btn-abort').disabled = true;
+        }
+        scheduleReconnect(s.id);
+      }
+      if (!resolved) reject(new Error('closed'));
+    };
+    ws.onerror = () => {
+      if (s) {
+        s.wsConnected = false;
+        updateTabStatus(s.id);
+        scheduleReconnect(s.id);
+      }
+      if (s.id === state.activeSessionId) {
+        $('#btn-send').disabled = false;
+        $('#btn-abort').disabled = true;
+      }
+      if (!resolved) reject(new Error('error'));
+    };
+  });
+}
+
+export function scheduleReconnect(sessionId) {
+  const s = state.sessions.get(sessionId);
+  if (!s) return;
+  if (s.reconnectTimer) return;
+  if (s.ws && s.ws.readyState === 1) return;
+  s.reconnectTimer = setTimeout(() => {
+    s.reconnectTimer = null;
+    if (s.ws && s.ws.readyState === 1) return;
+    connectSessionWS(sessionId).catch(() => {
+      // onclose/onerror will schedule the next retry
+    });
+  }, s.reconnectDelay);
+  s.reconnectDelay = Math.min(s.reconnectDelay * 2, 30000);
+}
+
+let _refreshDebounce = null;
+export function debouncedRefreshAll() {
+  if (_refreshDebounce) clearTimeout(_refreshDebounce);
+  _refreshDebounce = setTimeout(() => {
+    _refreshDebounce = null;
+    refreshTree();
+    loadGit();
+    if (state.activeKey) refreshActiveFile();
+  }, 300);
+}
+
+export function handleWSMessage(msg, sessionRef) {
+  const sid = msg.taskId || sessionRef.id;
+  const s = state.sessions.get(sid) || state.sessions.get(sessionRef.id);
+  const isActive = (sid === state.activeSessionId) || (sessionRef.id === state.activeSessionId);
+  switch (msg.type) {
+    case 'files_changed':
+      debouncedRefreshAll();
+      break;
+    case 'hello':
+      if (s) { updateTabStatus(sid); }
+      break;
+    case 'task_attached': {
+      if (s) {
+        if (msg.taskId && msg.taskId !== s.id) {
+          const oldId = s.id;
+          state.sessions.delete(oldId);
+          s.id = msg.taskId;
+          state.sessions.set(msg.taskId, s);
+          if (state.activeSessionId === oldId) state.activeSessionId = msg.taskId;
+          sessionRef.id = msg.taskId;
+        }
+        s.wsConnected = true;
+        s.wsBusy = msg.busy || false;
+        if (msg.sessionId) s.sessionId = msg.sessionId;
+        if (msg.adapter) s.adapter = msg.adapter;
+        if (msg.title) s.title = msg.title;
+        s.isNew = false;
+        updateTabStatus(s.id);
+        if (s.id === state.activeSessionId) {
+          $('#btn-send').disabled = s.wsBusy;
+          $('#btn-abort').disabled = !s.wsBusy;
+        }
+        renderChatTabs();
+        persistSessionState();
+      }
+      break;
+    }
+    case 'task_meta': {
+      if (s) {
+        if (msg.sessionId) s.sessionId = msg.sessionId;
+        if (msg.title) s.title = msg.title;
+        renderChatTabs();
+        persistSessionState();
+      }
+      break;
+    }
+    case 'detached': break;
+    case 'ai_title':
+      if (s) applySessionTitle(msg.title, s);
+      break;
+    case 'todo_list':
+      if (isActive) addTodoList(msg.items);
+      break;
+    case 'edit_file':
+      if (isActive) addEditFile(msg.filename, msg.snippet, msg.diff);
+      break;
+    case 'user': {
+      if (s) s.events.push({ type: 'user', text: msg.text });
+      if (isActive) {
+        const el = addUser(msg.text);
+        setPinnedContext(el, stripIdeTags(msg.text));
+      }
+      setBusy(true, sid);
+      break;
+    }
+    case 'system':
+      if (msg.subtype === 'init') {
+        if (s && msg.sessionId) s.sessionId = msg.sessionId;
+        const evt = { type: 'system', text: `session ${msg.sessionId?.slice(0,8)} · 模型 ${msg.info?.model || '?'} · 权限 ${msg.info?.permissionMode || state.permission}` };
+        if (s) s.events.push(evt);
+        if (isActive) addSystem(evt.text);
+      }
+      break;
+    case 'stream_message_start':
+      if (s) s.streamBlocks = new Map();
+      break;
+    case 'stream_block_start': {
+      let el, body;
+      if (isActive) {
+        el = msg.kind === 'thinking' ? addAssistant('', 'thinking') : addAssistant('', 'assistant');
+        body = el.querySelector('.chat-body');
+      }
+      if (s) {
+        s.streamBlocks ||= new Map();
+        s.streamBlocks.set(msg.index, { kind: msg.kind, el: el || null, body: body || null, text: '' });
+      }
+      break;
+    }
+    case 'stream_delta': {
+      let block = s?.streamBlocks?.get(msg.index);
+      if (!block) {
+        if (s) {
+          s.streamBlocks ||= new Map();
+          if (isActive) {
+            const el = msg.kind === 'thinking' ? addAssistant('', 'thinking') : addAssistant('', 'assistant');
+            const body = el.querySelector('.chat-body');
+            block = { kind: msg.kind, el, body, text: '' };
+            s.streamBlocks.set(msg.index, block);
+          } else {
+            block = { kind: msg.kind, el: null, body: null, text: '' };
+            s.streamBlocks.set(msg.index, block);
+          }
+        }
+      }
+      if (block) {
+        block.text += msg.text;
+        if (isActive && block.body) {
+          block.body.textContent = block.text;
+          scrollChatToBottom();
+        }
+      }
+      break;
+    }
+    case 'stream_block_stop': break;
+    case 'stream_message_stop': break;
+    case 'stream_finalize': {
+      const map = s?.streamBlocks;
+      const toDelete = [];
+      if (map && map.size > 0) {
+        for (const [idx, block] of map) {
+          if (block.kind === msg.kind) {
+            block.text = msg.text;
+            if (isActive && block.body) {
+              if (block.kind === 'thinking') {
+                block.body.textContent = (msg.text || '').trim();
+              } else {
+                block.body.innerHTML = renderMarkdown(msg.text);
+                block.body.querySelectorAll('code').forEach((c) => {
+                  if (looksLikeFilePath(c.textContent.trim())) c.classList.add('file-ref');
+                });
+              }
+            }
+            toDelete.push(idx);
+          }
+        }
+        for (const idx of toDelete) map.delete(idx);
+      } else if (isActive) {
+        addAssistant(msg.text, msg.kind === 'thinking' ? 'thinking' : 'assistant');
+      }
+      if (s) s.events.push({ type: msg.kind === 'thinking' ? 'thinking' : 'assistant', text: msg.text });
+      break;
+    }
+    case 'assistant':
+      if (s) {
+        s.events.push({ type: 'assistant', text: msg.text });
+        if (s.streamBlocks) s.streamBlocks.clear();
+      }
+      if (isActive) addAssistant(msg.text, 'assistant');
+      break;
+    case 'thinking':
+      if (s) {
+        s.events.push({ type: 'thinking', text: msg.text });
+        if (s.streamBlocks) s.streamBlocks.clear();
+      }
+      if (isActive) addAssistant(msg.text, 'thinking');
+      break;
+    case 'tool_use':
+      if (s) s.events.push({ type: 'tool_use', id: msg.id, name: msg.name, input: msg.input });
+      if (isActive) addToolUse(msg);
+      break;
+    case 'tool_result':
+      if (s) s.events.push({ type: 'tool_result', toolUseId: msg.toolUseId, output: msg.output, isError: msg.isError });
+      if (isActive) addToolResult(msg);
+      break;
+    case 'result': {
+      if (s) {
+        s.lastResultMeta = {
+          durationMs: msg.durationMs,
+          costUsd: msg.costUsd,
+          isError: Boolean(msg.isError),
+        };
+      }
+      break;
+    }
+    case 'turn_done': {
+      const cached = (s && s.lastResultMeta) || {};
+      const meta = {
+        durationMs: cached.durationMs != null ? cached.durationMs : msg.durationMs,
+        costUsd: cached.costUsd,
+        isError: cached.isError || Boolean(msg.aborted),
+      };
+      if (s) {
+        s.wsBusy = false;
+        s.history.total = (s.history.total || 0) + 1;
+        s.streamBlocks = new Map();
+        const evt = {
+          type: 'turn_end',
+          durationMs: meta.durationMs,
+          costUsd: meta.costUsd,
+          isError: meta.isError,
+        };
+        s.events.push(evt);
+        s.lastResultMeta = null;
+      }
+      if (isActive) {
+        addTurnEnd(meta);
+        setBusy(false, sid);
+        loadGit();
+        refreshTree();
+        if (state.activeKey) refreshActiveFile();
+      }
+      loadSessionList();
+      break;
+    }
+    case 'permission_request':
+      if (s) s.events.push({ type: 'permission_request', ...msg });
+      if (isActive) addPermissionRequest(msg);
+      break;
+    case 'permission_denied': {
+      const pd = msg.toolName
+        ? `⛔ ${msg.toolName} 权限被拒绝${msg.toolInput ? ' · 输入: ' + JSON.stringify(msg.toolInput).slice(0, 80) : ''}`
+        : '⛔ 工具权限被拒绝';
+      if (s) s.events.push({ type: 'permission_denied', text: pd });
+      if (isActive) addPermissionDenied(pd, msg.toolInput);
+      break;
+    }
+    case 'ask_user_question':
+      if (s) s.events.push({ type: 'ask_user_question', questions: msg.questions, toolUseId: msg.toolUseId });
+      if (isActive) addAskUserQuestion(msg.questions, msg.toolUseId);
+      break;
+    case 'error':
+      if (s) s.wsBusy = false;
+      if (isActive) {
+        addError(msg.message || 'unknown error');
+        setBusy(false, sid);
+      }
+      break;
+    default: break;
+  }
+}
+
+export function applySessionTitle(title, s) {
+  if (!s || !title) return;
+  s.title = title.slice(0, 60);
+  renderChatTabs();
+  persistSessionState();
+}
+
+export function renameSession(_oldId, _newId) {
+  // No-op stub for TaskManager architecture.
+}
+
+export function setBusy(busy, sessionId) {
+  const s = sessionId ? state.sessions.get(sessionId) : activeSession();
+  if (s) s.wsBusy = busy;
+  updateTabStatus(sessionId || state.activeSessionId);
+  if (s && s.id === state.activeSessionId) {
+    $('#btn-send').disabled = busy;
+    $('#btn-abort').disabled = !busy;
+  }
+}
+
+// ---- pinned context (latest user message shown at top) ----
+let _pinnedTargetId = null;
+
+export function setPinnedContext(msgEl, text) {
+  const pc = $('#pinned-context');
+  if (!pc) return;
+  _pinnedTargetId = msgEl.id;
+  pc.querySelector('.pinned-text').textContent = text;
+  pc.hidden = false;
+  requestAnimationFrame(() => checkPinnedVisibility());
+}
+
+export function hidePinnedContext() {
+  const pc = $('#pinned-context');
+  if (pc) pc.hidden = true;
+  _pinnedTargetId = null;
+}
+
+export function pinLastUserMessage() {
+  const s = activeSession();
+  if (!s) return;
+  let lastText = '';
+  for (let i = s.events.length - 1; i >= 0; i--) {
+    if (s.events[i].type === 'user') { lastText = s.events[i].text || ''; break; }
+  }
+  if (!lastText) return;
+  const text = stripIdeTags(lastText);
+  const container = currentChatContainer();
+  const users = container ? container.querySelectorAll('.chat-user') : [];
+  const el = users.length ? users[users.length - 1] : null;
+  if (el) {
+    setPinnedContext(el, text);
+  } else {
+    const pc = $('#pinned-context');
+    if (!pc) return;
+    _pinnedTargetId = null;
+    pc.querySelector('.pinned-text').textContent = text;
+    pc.hidden = false;
+  }
+}
+
+export function checkPinnedVisibility() {
+  const container = currentChatContainer();
+  const users = container ? container.querySelectorAll('.chat-user') : [];
+  const log = $('#chat-log');
+  const pc = $('#pinned-context');
+  if (!users.length || !log) { hidePinnedContext(); return; }
+  const logRect = log.getBoundingClientRect();
+
+  let target = null;
+  for (const u of users) {
+    const r = u.getBoundingClientRect();
+    if (r.bottom <= logRect.top + 4) {
+      target = u;
+    } else {
+      break;
+    }
+  }
+
+  if (target) {
+    if (target.id !== _pinnedTargetId) {
+      const text = target.querySelector('.chat-body')?.textContent || '';
+      setPinnedContext(target, text);
+    }
+  } else {
+    hidePinnedContext();
+  }
+}
+
+$('#pinned-context').addEventListener('click', () => {
+  if (!_pinnedTargetId) return;
+  const target = document.getElementById(_pinnedTargetId);
+  if (target) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(checkPinnedVisibility, 400);
+  }
+});
+
+// Update pinned visibility on scroll
+$('#chat-log').addEventListener('scroll', () => {
+  const log = $('#chat-log');
+  if (log.scrollTop < 60) loadOlderHistory();
+  checkPinnedVisibility();
+});
+
+// showSessionList already includes hidePinnedContext() above.
+
+// ----------------- chat input -----------------
+$('#chat-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const ta = $('#chat-input');
+  const text = ta.value.trim();
+  if (!text) return;
+  const s = activeSession();
+  if (!s) { addError('请先选择或新建一个对话'); return; }
+  if (!s.ws || s.ws.readyState !== 1) {
+    try { await connectSessionWS(s.id); }
+    catch { addError('WebSocket 未连接'); return; }
+  }
+  if (s.wsBusy) return;
+  if (s.title === '新对话') {
+    s.title = stripIdeTags(text).slice(0, 40);
+    renderChatTabs();
+  }
+  s.ws.send(JSON.stringify({ type: 'send', text }));
+  ta.value = '';
+  ta.style.height = '';
+  setBusy(true, s.id);
+  persistSessionState();
+});
+
+$('#btn-send').disabled = true;
+$('#btn-new-chat').addEventListener('click', () => makeNewSessionTab());
+
+$('#chat-input').addEventListener('input', () => {
+  const ta = $('#chat-input');
+  const hasText = !!ta.value.trim();
+  $('#btn-send').disabled = !hasText;
+  ta.style.height = 'auto';
+  ta.style.height = Math.min(ta.scrollHeight, 150) + 'px';
+});
+
+$('#btn-reconnect').addEventListener('click', async () => {
+  const s = activeSession();
+  if (!s) return;
+  // Tear down the current socket + local render state so the user gets a
+  // visible "refresh flicker" on just this tab (we don't reload the page).
+  if (s.ws) { try { s.ws.close(); } catch {} s.ws = null; }
+  if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null; }
+  s.wsConnected = false;
+  s.wsBusy = false;
+  s.events = [];
+  s.streamBlocks = new Map();
+  s.history = { total: 0, start: 0, end: 0, loading: false };
+  s.lastResultMeta = null;
+  if (s.chatRoot) {
+    s.chatRoot.innerHTML = '<div class="chat-msg system"><div class="chat-body muted">正在重连…</div></div>';
+  }
+  updateTabStatus(s.id);
+  try {
+    // Re-attach: server replays the task's eventBuffer; handleWSMessage will
+    // re-populate events + DOM as the replay arrives.
+    await connectSessionWS(s.id);
+    // Drop the placeholder so subsequent buffer-replay events append into a
+    // clean root.
+    if (s.chatRoot) s.chatRoot.innerHTML = '';
+    // If we know the underlying adapter sessionId, prefer the persistent
+    // jsonl history (more complete than the in-memory buffer of 5000 events).
+    if (s.sessionId) await refreshSessionMessages(s.id);
+  } catch (e) {
+    addError('重连失败: ' + (e?.message || e));
+  }
+});
+
+$('#btn-abort').addEventListener('click', () => {
+  const s = activeSession();
+  if (s && s.ws && s.ws.readyState === 1) s.ws.send(JSON.stringify({ type: 'abort' }));
+});
+
+// ---- keyboard shortcuts ----
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'w') {
+    if (document.body.dataset.active === 'code' && state.activeKey) {
+      e.preventDefault();
+      closeOpen(state.activeKey);
+      return;
+    }
+    if (document.body.dataset.active === 'chat' && state.activeSessionId) {
+      e.preventDefault();
+      closeSessionTab(state.activeSessionId);
+      return;
+    }
+  }
+});
+
+// ----------------- persistence helpers -----------------
+export async function restoreFromSnapshot(savedFiles, savedSessions) {
+  if (savedFiles && Array.isArray(savedFiles.openFiles)) {
+    for (const f of savedFiles.openFiles) {
+      if (f.kind === 'file') await openFile(f.path);
+      else if (f.kind === 'diff') await openDiff(f.path, { cached: f.cached, repo: f.repo || '' });
+    }
+    for (const f of state.openFiles) {
+      const saved = savedFiles.openFiles.find((sf) => sf.key === f.key);
+      if (saved && !saved.preview) f.preview = false;
+    }
+    if (savedFiles.activeKey && state.openFiles.find((x) => x.key === savedFiles.activeKey)) {
+      state.activeKey = savedFiles.activeKey;
+    }
+    if (savedFiles.previewKey && state.openFiles.find((x) => x.key === savedFiles.previewKey && x.preview)) {
+      state.previewKey = savedFiles.previewKey;
+    } else {
+      state.previewKey = null;
+    }
+    renderTabs(); renderActiveFile();
+  }
+  if (savedSessions && Array.isArray(savedSessions.taskIds)) {
+    for (const tid of savedSessions.taskIds) {
+      await openTaskTab(tid);
+    }
+    if (savedSessions.activeTaskId && state.sessions.has(savedSessions.activeTaskId)) {
+      setActiveSession(savedSessions.activeTaskId);
+    } else {
+      const remaining = Array.from(state.sessions.keys());
+      if (remaining.length) setActiveSession(remaining[remaining.length - 1]);
+    }
+  }
+}

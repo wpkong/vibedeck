@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d1117" />
+  <title>VibeDeck</title>
+  <link rel="icon" type="image/png" href="/favicon.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/vendor/highlight/styles/github-dark.min.css" />
+</head>
+<body>
+  <script>
+    // Pre-apply theme to avoid flash of wrong color before app.js loads.
+    (function () {
+      try {
+        var saved = localStorage.getItem('web-vibe:theme');
+        var mode = (saved === 'light' || saved === 'dark' || saved === 'auto') ? saved : 'auto';
+        var sysLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+        var isLight = mode === 'light' || (mode === 'auto' && sysLight);
+        if (isLight) document.body.classList.add('light');
+      } catch (e) {}
+    })();
+  </script>
+  <header id="topbar">
+    <img class="logo" src="/favicon.ico" alt="VibeDeck" width="24" height="24">
+    <button id="btn-files" class="icon-btn" aria-label="文件" title="侧栏">📁</button>
+    <div class="select-wrap">
+      <select id="project-select" aria-label="项目"></select>
+    </div>
+    <button id="btn-edit-project" class="icon-btn" aria-label="编辑项目" title="编辑项目" hidden>✏️</button>
+    <button id="btn-del-project" class="icon-btn" aria-label="删除项目" title="删除项目" hidden>🗑️</button>
+    <button id="btn-add-project" class="icon-btn" aria-label="添加项目" title="添加项目">＋</button>
+    <button id="btn-thinking-toggle" class="icon-btn" aria-label="思考" title="切换思考展开/折叠">💭</button>
+    <button id="btn-theme-toggle" class="icon-btn" aria-label="主题" title="切换深色/浅色主题">🌓</button>
+    <button id="btn-settings" class="icon-btn" aria-label="设置" title="设置">⚙️</button>
+  </header>
+
+  <aside id="sidebar" class="pane">
+    <nav class="side-tabs" role="tablist">
+      <button class="side-tab active" data-side="files" role="tab">文件</button>
+      <button class="side-tab" data-side="git" role="tab">
+        Git <span id="git-badge" class="badge" hidden></span>
+      </button>
+    </nav>
+
+    <section id="side-files" class="side-panel active" role="tabpanel">
+      <div class="pane-head">
+        <span id="tree-path">/</span>
+        <button id="btn-tree-refresh" class="icon-btn" title="刷新">↻</button>
+      </div>
+      <ul id="tree-list" class="tree-list" role="tree"></ul>
+    </section>
+
+    <section id="side-git" class="side-panel" role="tabpanel">
+      <div class="pane-head">
+        <span id="git-branch">—</span>
+        <button id="btn-git-refresh" class="icon-btn" title="刷新">↻</button>
+      </div>
+      <div class="git-section">
+        <h4>变更</h4>
+        <ul id="git-status-list" class="status-list"></ul>
+      </div>
+      <div class="git-section">
+        <h4>最近提交</h4>
+        <ul id="git-log-list" class="log-list"></ul>
+      </div>
+    </section>
+  </aside>
+  <div id="sidebar-resize" class="sidebar-resize" title="拖动调整宽度"></div>
+
+  <main id="main">
+    <section id="content" class="pane">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="chat" role="tab">对话</button>
+        <button class="tab" data-tab="code" role="tab">代码</button>
+      </nav>
+
+      <div class="tab-panels">
+        <section id="panel-chat" class="panel active" role="tabpanel">
+          <div id="chat-tabs" class="chat-tabs"></div>
+
+          <div id="session-list" class="session-list">
+            <div class="session-list-head">
+              <h3>对话</h3>
+              <div class="session-head-right">
+                <select id="adapter-select" class="adapter-select" aria-label="AI 提供商" title="选择 AI 提供商"></select>
+                <button id="btn-new-chat" class="btn-claude">+ 新对话</button>
+              </div>
+            </div>
+            <ul id="session-list-items"></ul>
+          </div>
+
+          <div id="chat-active" class="chat-active" hidden>
+            <div id="pinned-context" class="pinned-context" hidden title="点击滚动到该消息">
+              <span class="pinned-label">📌 最新消息</span>
+              <span class="pinned-text"></span>
+            </div>
+            <div id="chat-log" class="chat-log" aria-live="polite"></div>
+            <form id="chat-form" class="chat-form" autocomplete="off">
+              <div class="chat-input-wrap">
+                <textarea id="chat-input" rows="1"></textarea>
+              </div>
+              <div class="chat-actions">
+                <select id="permission-select" class="perm-select" aria-label="权限模式" title="权限模式">
+                  <option value="acceptEdits">acceptEdits</option>
+                  <option value="plan">plan</option>
+                  <option value="bypassPermissions">bypass</option>
+                  <option value="default">default</option>
+                </select>
+                <span id="provider-label" class="provider-label"></span>
+                <div class="chat-actions-right">
+                  <button type="button" id="btn-reconnect" class="icon-btn-sm" title="重连">↻</button>
+                  <button type="button" id="btn-abort" class="icon-btn-sm" disabled title="停止">⏹</button>
+                  <button type="submit" id="btn-send" class="icon-btn-sm primary-icon" title="发送">➤</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <section id="panel-code" class="panel" role="tabpanel">
+          <div id="code-tabs" class="code-tabs" role="tablist"></div>
+          <div id="code-head" class="pane-head">
+            <span id="code-path">未选择文件</span>
+            <span id="code-meta" class="muted"></span>
+          </div>
+          <pre id="code-view"><code id="code-block" class="hljs"></code></pre>
+          <div id="code-empty" class="code-empty">
+            <img src="/favicon.ico" alt="VibeDeck" width="96" height="96">
+            <p>点击左侧文件树或 Git 变更查看代码</p>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+  <!-- Settings panel -->
+  <div id="settings-panel" class="settings-panel" hidden>
+    <div class="settings-head">
+      <span>设置</span>
+      <button id="btn-settings-close" class="icon-btn-sm" title="关闭">×</button>
+    </div>
+    <div class="settings-body">
+      <div class="setting-row">
+        <label>主题</label>
+        <div class="setting-control theme-mode-group" role="group" aria-label="主题模式">
+          <button type="button" class="theme-btn" data-theme="auto" title="跟随系统">🌓</button>
+          <button type="button" class="theme-btn" data-theme="light" title="浅色">☀️</button>
+          <button type="button" class="theme-btn" data-theme="dark" title="深色">🌙</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <label>聊天字体大小</label>
+        <div class="setting-control">
+          <button class="font-btn" data-target="chat" data-delta="-1">−</button>
+          <span id="chat-font-size-display" class="font-size-display">14</span>
+          <button class="font-btn" data-target="chat" data-delta="1">+</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <label>代码字体大小</label>
+        <div class="setting-control">
+          <button class="font-btn" data-target="code" data-delta="-1">−</button>
+          <span id="code-font-size-display" class="font-size-display">12</span>
+          <button class="font-btn" data-target="code" data-delta="1">+</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <dialog id="dlg-add-project">
+    <form method="dialog" id="form-add-project">
+      <h3>添加项目</h3>
+      <label>本地路径
+        <input type="text" id="add-path" placeholder="/home/user/projects/your-repo" required autocomplete="off" />
+        <div id="path-autocomplete" class="path-autocomplete" hidden></div>
+      </label>
+      <label>名称（可选）
+        <input type="text" id="add-name" />
+      </label>
+      <div class="dialog-actions">
+        <button value="cancel" class="ghost" formnovalidate>取消</button>
+        <button value="ok" class="primary">添加</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-edit-project">
+    <form method="dialog" id="form-edit-project">
+      <h3>编辑项目</h3>
+      <label>本地路径
+        <input type="text" id="edit-path" readonly />
+      </label>
+      <label>名称
+        <input type="text" id="edit-name" />
+      </label>
+      <div class="dialog-actions">
+        <button value="cancel" class="ghost" formnovalidate>取消</button>
+        <button value="ok" class="primary">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/vendor/highlight/highlight.min.js"></script>
+  <script src="/vendor/highlight/languages/diff.min.js"></script>
+  <script src="/vendor/marked/marked.min.js"></script>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

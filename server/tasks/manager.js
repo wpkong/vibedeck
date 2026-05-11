@@ -1,0 +1,336 @@
+// TaskManager: every conversation is a Task.
+//
+// A Task is the persistent backend container for one logical conversation.
+// It owns:
+//   - one AI adapter instance (lazily created on first attach/send)
+//   - the underlying adapter sessionId (claudeSessionId for Claude SDK,
+//     `kimi -r <id>` for Kimi, etc.) — internal only, frontends never see it
+//   - an eventBuffer of every event the adapter has emitted, replayed to
+//     newly-attached WebSocket clients
+//   - the set of currently-attached client sinks (broadcast targets)
+//
+// Frontends address Tasks by `taskId` (uuid v4). They never see, send, or
+// store the adapter sessionId.
+//
+// Lifecycle:
+//   created  → hydrated (snapshot only, no adapter, empty buffer)
+//   attached → adapter built lazily, sinks added, buffer streamed back
+//   busy     → adapter.send() running; new sinks still get the live stream
+//   idle     → adapter still alive; further send/attach is OK
+//   closed   → removed from map and persisted store
+import { randomUUID } from 'node:crypto';
+import { createAdapter } from '../adapters/index.js';
+import { loadTaskSnapshots, saveTaskSnapshots } from './store.js';
+
+// Cap on per-task buffer to avoid unbounded memory growth. Older events drop
+// off the front. `/api/projects/:id/history` is the system of record for
+// long-term scrollback (it reads adapter-native session files), so the in-
+// memory buffer only needs to cover "events since this task became hot".
+const MAX_BUFFER_EVENTS = 5000;
+
+// How long a task must be idle (not busy + no attached clients) before it is
+// automatically garbage-collected. 5 minutes is long enough for a quick phone
+// lock or tab switch, short enough to avoid leaking memory overnight.
+const TASK_GC_IDLE_MS = 5 * 60 * 1000;
+
+export class Task {
+  constructor({
+    id,
+    projectId,
+    adapterId,
+    project,
+    sessionId = null,
+    title = null,
+    permissionMode = null,
+    createdAt = Date.now(),
+    lastActiveAt = Date.now(),
+  }) {
+    this.id = id;
+    this.projectId = projectId;
+    this.adapterId = adapterId;
+    this.project = project;       // project record (cached for lazy adapter init)
+    this.sessionId = sessionId;
+    this.title = title;
+    this.permissionMode = permissionMode;
+    this.createdAt = createdAt;
+    this.lastActiveAt = lastActiveAt;
+
+    this.adapter = null;
+    this.eventBuffer = [];
+    this.sinks = new Set();
+    this.busy = false;
+    // Subscribed at most once per adapter instance:
+    this._adapterSink = null;
+    // Idle GC timer — set when the task becomes eligible for collection.
+    this._gcTimer = null;
+  }
+
+  /** Schedule GC if the task is idle (not busy and no clients). Cancelled on
+   *  attach/send/turn-start so that a reconnect or quick follow-up keeps it alive. */
+  _maybeScheduleGc() {
+    this._cancelGc();
+    if (this.busy || this.sinks.size > 0) return;
+    this._gcTimer = setTimeout(() => {
+      // Double-check conditions at fire time — things may have changed.
+      if (!this.busy && this.sinks.size === 0) {
+        deleteTask(this.id);
+      }
+    }, TASK_GC_IDLE_MS);
+  }
+
+  _cancelGc() {
+    if (this._gcTimer) {
+      clearTimeout(this._gcTimer);
+      this._gcTimer = null;
+    }
+  }
+
+  /** Lazily build the adapter and start ingesting its events into our buffer. */
+  ensureAdapter() {
+    if (this.adapter) return this.adapter;
+    if (!this.project) throw new Error(`task ${this.id} has no project record`);
+    this.adapter = createAdapter(this.adapterId, {
+      projectPath: this.project.path,
+      sessionId: this.sessionId,
+      permissionMode: this.permissionMode || this.project.permissionMode || 'acceptEdits',
+    });
+    this._adapterSink = (evt) => this._ingest(evt);
+    this.adapter.addEventSink(this._adapterSink);
+    return this.adapter;
+  }
+
+  /** Internal: an event arrived from the adapter (or was injected by Task). */
+  _ingest(evt) {
+    // Track sessionId rolling forward (Claude SDK assigns it mid-turn).
+    if (evt && evt.sessionId && evt.sessionId !== this.sessionId) {
+      this.sessionId = evt.sessionId;
+      _scheduleSave();
+    }
+    if (evt && evt.type === 'ai_title' && typeof evt.title === 'string' && evt.title) {
+      this.title = evt.title;
+      _scheduleSave();
+    }
+    // Fallback: use first user message as title if none set yet
+    if (evt && evt.type === 'user' && !this.title && evt.text) {
+      this.title = evt.text.slice(0, 60);
+      _scheduleSave();
+    }
+    this.lastActiveAt = Date.now();
+
+    // A turn just finished and the task may now be eligible for GC.
+    if (evt && evt.type === 'turn_done') {
+      this._maybeScheduleGc();
+    }
+
+    // Tag every event with our taskId so the frontend never has to guess
+    // which task it belongs to (helps multi-task multi-tab sanity-checking).
+    const tagged = (evt && typeof evt === 'object') ? { ...evt, taskId: this.id } : evt;
+
+    this.eventBuffer.push(tagged);
+    if (this.eventBuffer.length > MAX_BUFFER_EVENTS) {
+      this.eventBuffer.splice(0, this.eventBuffer.length - MAX_BUFFER_EVENTS);
+    }
+    for (const sink of this.sinks) {
+      try { sink(tagged); } catch {}
+    }
+  }
+
+  attach(sink) {
+    this.sinks.add(sink);
+    this._cancelGc();
+  }
+
+  detach(sink) {
+    this.sinks.delete(sink);
+    this._maybeScheduleGc();
+  }
+
+  /** Replay the buffered events to a single sink (used when a client attaches). */
+  replayInto(sink) {
+    for (const evt of this.eventBuffer) {
+      try { sink(evt); } catch {}
+    }
+  }
+
+  async send(text) {
+    if (this.busy) {
+      const e = new Error('turn in progress');
+      e.code = 'TURN_BUSY';
+      throw e;
+    }
+    this._cancelGc();
+    const adapter = this.ensureAdapter();
+    this.busy = true;
+
+    // Echo the user message into the buffer + broadcast so all attached
+    // clients render it consistently.
+    this._ingest({ type: 'user', text, sessionId: this.sessionId });
+
+    const turnStart = Date.now();
+    let result = null;
+    try {
+      result = await adapter.send(text);
+    } catch (e) {
+      this._ingest({ type: 'error', message: e.message || String(e), sessionId: this.sessionId });
+    } finally {
+      this.busy = false;
+      this._ingest({
+        type: 'turn_done',
+        sessionId: result?.sessionId || this.sessionId,
+        durationMs: Date.now() - turnStart,
+        aborted: Boolean(result?.aborted),
+      });
+    }
+  }
+
+  abort() {
+    if (this.adapter) {
+      try { this.adapter.abort(); } catch {}
+    }
+  }
+
+  resolveApproval(toolUseId, result) {
+    return this.adapter?.resolveApproval?.(toolUseId, result) ?? false;
+  }
+
+  /** Tear the adapter down and clear sinks/buffer. Caller is responsible
+   *  for removing the task from the manager map. */
+  dispose() {
+    this._cancelGc();
+    if (this.adapter) {
+      try { this.adapter.abort(); } catch {}
+      if (this._adapterSink) {
+        try { this.adapter.removeEventSink(this._adapterSink); } catch {}
+      }
+    }
+    this.adapter = null;
+    this._adapterSink = null;
+    this.sinks.clear();
+    this.eventBuffer = [];
+  }
+
+  toSnapshot() {
+    return {
+      id: this.id,
+      projectId: this.projectId,
+      adapterId: this.adapterId,
+      sessionId: this.sessionId,
+      title: this.title,
+      permissionMode: this.permissionMode,
+      createdAt: this.createdAt,
+      lastActiveAt: this.lastActiveAt,
+    };
+  }
+
+  toMeta() {
+    return {
+      id: this.id,
+      projectId: this.projectId,
+      adapter: this.adapterId,
+      sessionId: this.sessionId,
+      title: this.title,
+      busy: this.busy,
+      createdAt: this.createdAt,
+      lastActiveAt: this.lastActiveAt,
+      hasAdapter: Boolean(this.adapter),
+      attachedClients: this.sinks.size,
+    };
+  }
+}
+
+const tasks = new Map(); // taskId -> Task
+let projectResolver = null; // (projectId) => project record
+
+export function setProjectResolver(fn) {
+  projectResolver = fn;
+}
+
+function _scheduleSave() {
+  saveTaskSnapshots([...tasks.values()].map((t) => t.toSnapshot()));
+}
+
+export function hydrateFromDisk() {
+  const snaps = loadTaskSnapshots();
+  for (const s of snaps) {
+    if (!s || !s.id || !s.projectId || !s.adapterId) continue;
+    const project = projectResolver ? projectResolver(s.projectId) : null;
+    if (!project) {
+      // The project was deleted; drop the orphaned task. saving once at the
+      // end is enough.
+      continue;
+    }
+    const task = new Task({
+      id: s.id,
+      projectId: s.projectId,
+      adapterId: s.adapterId,
+      project,
+      sessionId: s.sessionId || null,
+      title: s.title || null,
+      permissionMode: s.permissionMode || null,
+      createdAt: s.createdAt || Date.now(),
+      lastActiveAt: s.lastActiveAt || Date.now(),
+    });
+    tasks.set(task.id, task);
+    task._maybeScheduleGc();
+  }
+  // Re-persist if we dropped any orphans.
+  if (snaps.length !== tasks.size) _scheduleSave();
+  return tasks.size;
+}
+
+export function createTask({ projectId, adapterId, sessionId = null, permissionMode = null }) {
+  const project = projectResolver ? projectResolver(projectId) : null;
+  if (!project) throw new Error(`project not found: ${projectId}`);
+  const task = new Task({
+    id: randomUUID(),
+    projectId,
+    adapterId,
+    project,
+    sessionId,
+    permissionMode,
+  });
+  tasks.set(task.id, task);
+  task._maybeScheduleGc();
+  _scheduleSave();
+  return task;
+}
+
+export function getTask(id) {
+  return tasks.get(id) || null;
+}
+
+export function listTasksByProject(projectId) {
+  return [...tasks.values()].filter((t) => t.projectId === projectId);
+}
+
+/** Find an existing task that is already bound to this adapter sessionId. */
+export function findTaskBySessionId(projectId, adapterId, sessionId) {
+  if (!sessionId) return null;
+  for (const t of tasks.values()) {
+    if (t.projectId === projectId && t.adapterId === adapterId && t.sessionId === sessionId) {
+      return t;
+    }
+  }
+  return null;
+}
+
+export function deleteTask(id) {
+  const task = tasks.get(id);
+  if (!task) return false;
+  task.dispose();
+  tasks.delete(id);
+  _scheduleSave();
+  console.log(`[vibe] task ${id} (${task.adapterId}) gc'd — idle for ${Math.round(TASK_GC_IDLE_MS / 1000)}s, session ${task.sessionId || 'none'}`);
+  return true;
+}
+
+/** Re-bind a task's project record (used after config changes). */
+export function rebindProject(projectId, project) {
+  for (const t of tasks.values()) {
+    if (t.projectId === projectId) t.project = project;
+  }
+}
+
+export function _allTasksForDebug() {
+  return [...tasks.values()];
+}

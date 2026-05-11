@@ -1,0 +1,149 @@
+export const $  = (sel, root = document) => root.querySelector(sel);
+export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+export const state = {
+  projects: [],
+  adapters: [],
+  current: null,
+  adapter: null,
+  permission: 'acceptEdits',
+  currentAdapter: 'claude',
+  // each entry: { key, kind: 'file'|'diff', path, preview?, ... }
+  openFiles: [],
+  activeKey: null,
+  previewKey: null,
+  // git
+  gitRepos: [],
+  gitFileStatus: {},   // path -> 'M'|'A'|'D'|'?'|'R'|'U'
+  // Tabs are keyed by *taskId* (uuid v4 issued by the backend TaskManager).
+  // The frontend treats the taskId as the only identity it ever sees;
+  // adapter sessionId (Claude SDK session_id, Kimi `kimi -r <id>`, ...) is
+  // an internal detail kept on the entry for display purposes only.
+  // Map<taskId, sessionEntry>
+  sessions: new Map(),
+  activeSessionId: null,
+  // available historical sessions on disk (loaded from /sessions endpoint).
+  // Each entry may carry `taskId` if a hot task is already bound to it.
+  availableSessions: [],
+  // thinking: expanded by default; saved in localStorage globally
+  thinkingOpen: (() => { try { return localStorage.getItem('web-vibe:thinking-open') !== '0'; } catch { return true; } })(),
+  // restoring flag to prevent persisting during snapshot restore
+  restoring: false,
+};
+
+export async function api(path, opts = {}) {
+  const r = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (!r.ok) {
+    let msg;
+    try { msg = (await r.json()).error; } catch { msg = await r.text(); }
+    throw new Error(msg || `HTTP ${r.status}`);
+  }
+  return r.json();
+}
+
+export function escapeHtml(s) {
+  const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return String(s).replace(/[&<>"']/g, (c) => map[c] || c);
+}
+
+export function formatBytes(n) {
+  if (n == null) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+export function formatRelativeTime(t) {
+  if (!t) return '';
+  if (t > 1e12) t = t / 1000;          // 兼容后端传来的毫秒时间戳 (mtimeMs)
+  const diff = Date.now() / 1000 - t;
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+  if (diff < 86400) return Math.floor(diff / 3600) + ' 小时前';
+  if (diff < 604800) return Math.floor(diff / 86400) + ' 天前';
+  return new Date(t * 1000).toLocaleDateString();
+}
+
+export function clamp(n, min, max) { return Math.max(min, Math.min(max, n)); }
+
+export function storageKey(suffix) {
+  return state.current ? `web-vibe:project:${state.current}:${suffix}` : null;
+}
+
+export function isAbsolutePath(p) {
+  if (!p || typeof p !== 'string') return false;
+  return p.startsWith('/') || p.startsWith('~') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
+}
+
+export function getCurrentProjectPath() {
+  if (!state.current) return null;
+  const proj = state.projects.find((p) => p.id === state.current);
+  return proj?.path || null;
+}
+
+export function stripTrailingSlash(p) { return p.replace(/[/\\]+$/, ''); }
+
+export function pathStartsWith(p, prefix) {
+  const a = stripTrailingSlash(p).replace(/\\/g, '/');
+  const b = stripTrailingSlash(prefix).replace(/\\/g, '/');
+  if (a === b) return true;
+  return a.startsWith(b + '/');
+}
+
+export function toRelativePath(p) {
+  if (!p || typeof p !== 'string') return p;
+  if (!isAbsolutePath(p)) return p; // already relative
+  const root = getCurrentProjectPath();
+  if (!root) return p;
+  if (pathStartsWith(p, root)) {
+    const rest = p.slice(root.length).replace(/^[/\\]+/, '');
+    return rest || '.';
+  }
+  return p; // outside the project root
+}
+
+export function isInsideCurrentProject(p) {
+  if (!p || typeof p !== 'string') return false;
+  if (!isAbsolutePath(p)) return true;
+  const root = getCurrentProjectPath();
+  return root ? pathStartsWith(p, root) : false;
+}
+
+export function displayPath(p) {
+  if (!p || typeof p !== 'string') return p;
+  return toRelativePath(p);
+}
+
+export function extOf(p) {
+  const m = String(p).match(/\.([a-zA-Z0-9]+)$/);
+  return m ? m[1].toLowerCase() : '';
+}
+
+export function activeSession() {
+  return state.activeSessionId ? state.sessions.get(state.activeSessionId) : null;
+}
+
+export function adapterLabel(id) {
+  if (id === 'claude') return 'Claude Code';
+  if (id === 'deepseek') return 'DeepSeek TUI';
+  if (id === 'kimi') return 'Kimi Code';
+  return id || '';
+}
+
+export function adapterRole(id) {
+  if (id === 'claude') return 'Claude';
+  if (id === 'deepseek') return 'DeepSeek';
+  if (id === 'kimi') return 'Kimi';
+  return 'AI';
+}
+
+export function adapterBadge(id) {
+  if (id === 'claude') return '<span class="adapter-badge badge-claude">C</span>';
+  if (id === 'deepseek') return '<span class="adapter-badge badge-ds">D</span>';
+  if (id === 'kimi') return '<span class="adapter-badge badge-kimi">K</span>';
+  return '';
+}
