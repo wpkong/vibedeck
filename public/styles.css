@@ -615,6 +615,23 @@ body[data-drawer="open"] #sidebar { transform: translateX(0); }
   box-shadow: 0 0 4px var(--danger);
 }
 
+.tab-unread-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.4);
+}
+.tab-unread-badge[hidden] { display: none !important; }
+
 .chat-active { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .chat-active[hidden] { display: none !important; }
 

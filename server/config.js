@@ -22,6 +22,7 @@ if (fs.existsSync(OLD_CONFIG_DIR) && !fs.existsSync(CONFIG_DIR)) {
 const DEFAULT_CONFIG = {
   projects: [],
   defaultAdapter: 'claude',
+  defaultPermissionMode: 'acceptEdits',
   port: 5174,
 };
 
@@ -62,7 +63,7 @@ export function addProject(p) {
     name: p.name || path.basename(abs),
     path: abs,
     adapter: p.adapter || cfg.defaultAdapter,
-    permissionMode: p.permissionMode || 'acceptEdits',
+    permissionMode: p.permissionMode || cfg.defaultPermissionMode || 'acceptEdits',
   };
   cfg.projects.push(project);
   saveConfig(cfg);

@@ -37,6 +37,19 @@ export function updateTabStatus(sessionId) {
       if (s.wsBusy) { cls = 'busy'; }
       else if (s.ws && s.ws.readyState === 1) { cls = 'live'; }
       dot.className = 'tab-status-dot ' + cls;
+      // Unread badge
+      let badge = tab.querySelector('.tab-unread-badge');
+      if (s.unreadCount > 0 && sessionId !== state.activeSessionId) {
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'tab-unread-badge';
+          tab.insertBefore(badge, tab.querySelector('.tab-close'));
+        }
+        badge.textContent = s.unreadCount > 99 ? '99+' : String(s.unreadCount);
+        badge.hidden = false;
+      } else if (badge) {
+        badge.hidden = true;
+      }
       return;
     }
   }

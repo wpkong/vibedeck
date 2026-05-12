@@ -1,6 +1,6 @@
 import {
   api, state, $, $$, escapeHtml, formatRelativeTime, formatBytes, storageKey,
-  activeSession, adapterLabel, adapterBadge,
+  activeSession, adapterLabel, adapterBadge, generateUUID,
 } from './core.js';
 import { updateTabStatus, updateProviderUI } from './ui.js';
 import {
@@ -155,11 +155,13 @@ export function newSessionEntry(id, isNew) {
     pendingCreate: null,
     lastResultMeta: null,
     chatRoot: null,
+    unreadCount: 0,
+    lastAccessed: Date.now(),
   };
 }
 
 export async function makeNewSessionTab() {
-  const id = crypto.randomUUID();
+  const id = generateUUID();
   const s = newSessionEntry(id, true);
   s.pendingCreate = { adapter: state.currentAdapter, sessionId: null };
   state.sessions.set(id, s);
@@ -181,6 +183,10 @@ export function setActiveSession(id) {
   }
   state.activeSessionId = id;
   const newS = activeSession();
+  if (newS) {
+    newS.unreadCount = 0;
+    newS.lastAccessed = Date.now();
+  }
   showActiveChat();
   renderChatTabs();
   if (newS) {
@@ -229,11 +235,30 @@ export function closeSessionTab(id) {
   persistSessionState();
 }
 
+function getOrderedSessionIds() {
+  return Array.from(state.sessions.entries())
+    .sort((a, b) => b[1].lastAccessed - a[1].lastAccessed)
+    .map(([id]) => id);
+}
+
 export function renderChatTabs() {
   const container = $('#chat-tabs');
   if (!container) return;
   container.innerHTML = '';
-  for (const [id, s] of state.sessions) {
+  // Session-list toggle button — placed at the very start so it stays anchored
+  // to the left as tabs grow rightward.
+  const listBtn = document.createElement('button');
+  listBtn.className = 'chat-tab list-btn';
+  listBtn.title = '对话列表';
+  listBtn.textContent = '📋';
+  listBtn.addEventListener('click', () => showSessionList());
+  container.appendChild(listBtn);
+  // Render tabs in Map insertion order (i.e. creation order), so newly created
+  // tabs land on the right end. MRU-based Ctrl/Cmd+Tab still uses
+  // getOrderedSessionIds().
+  for (const id of state.sessions.keys()) {
+    const s = state.sessions.get(id);
+    if (!s) continue;
     const btn = document.createElement('button');
     btn.className = 'chat-tab' + (id === state.activeSessionId ? ' active' : '');
     btn.dataset.id = id;
@@ -279,13 +304,6 @@ export function renderChatTabs() {
     });
     container.appendChild(btn);
   }
-  // Session-list toggle button
-  const listBtn = document.createElement('button');
-  listBtn.className = 'chat-tab list-btn';
-  listBtn.title = '对话列表';
-  listBtn.textContent = '📋';
-  listBtn.addEventListener('click', () => showSessionList());
-  container.appendChild(listBtn);
   for (const id of state.sessions.keys()) updateTabStatus(id);
 }
 
@@ -504,6 +522,49 @@ export function debouncedRefreshAll() {
   }, 300);
 }
 
+let _titleFlashTimer = null;
+let _originalTitle = document.title;
+
+function bumpUnread(sid) {
+  if (sid === state.activeSessionId) return;
+  const s = state.sessions.get(sid);
+  if (!s) return;
+  s.unreadCount = (s.unreadCount || 0) + 1;
+  updateTabStatus(sid);
+  _flashTitle();
+}
+
+function _flashTitle() {
+  if (_titleFlashTimer) return;
+  _originalTitle = document.title;
+  let flash = true;
+  _titleFlashTimer = setInterval(() => {
+    const total = Array.from(state.sessions.values()).reduce((sum, s) => sum + (s.unreadCount || 0), 0);
+    if (total === 0) {
+      clearInterval(_titleFlashTimer);
+      _titleFlashTimer = null;
+      document.title = _originalTitle;
+      return;
+    }
+    document.title = flash ? `(${total}) 新消息 — VibeDeck` : _originalTitle;
+    flash = !flash;
+  }, 1200);
+}
+
+function sendDesktopNotification(title, body, sid) {
+  if (sid === state.activeSessionId) return;
+  if (document.visibilityState === 'visible') return;
+  if (!('Notification' in window)) return;
+  if (Notification.permission === 'granted') {
+    const n = new Notification(title, { body, icon: '/icon.png', tag: sid });
+    n.onclick = () => { window.focus(); setActiveSession(sid); };
+  } else if (Notification.permission !== 'denied') {
+    Notification.requestPermission().then((p) => {
+      if (p === 'granted') sendDesktopNotification(title, body, sid);
+    });
+  }
+}
+
 export function handleWSMessage(msg, sessionRef) {
   const sid = msg.taskId || sessionRef.id;
   const s = state.sessions.get(sid) || state.sessions.get(sessionRef.id);
@@ -560,6 +621,7 @@ export function handleWSMessage(msg, sessionRef) {
       break;
     case 'edit_file':
       if (isActive) addEditFile(msg.filename, msg.snippet, msg.diff);
+      else bumpUnread(sid);
       break;
     case 'user': {
       if (s) s.events.push({ type: 'user', text: msg.text });
@@ -653,6 +715,7 @@ export function handleWSMessage(msg, sessionRef) {
         if (s.streamBlocks) s.streamBlocks.clear();
       }
       if (isActive) addAssistant(msg.text, 'assistant');
+      else bumpUnread(sid);
       break;
     case 'thinking':
       if (s) {
@@ -668,6 +731,7 @@ export function handleWSMessage(msg, sessionRef) {
     case 'tool_result':
       if (s) s.events.push({ type: 'tool_result', toolUseId: msg.toolUseId, output: msg.output, isError: msg.isError });
       if (isActive) addToolResult(msg);
+      else bumpUnread(sid);
       break;
     case 'result': {
       if (s) {
@@ -707,6 +771,13 @@ export function handleWSMessage(msg, sessionRef) {
         loadGit();
         refreshTree();
         if (state.activeKey) refreshActiveFile();
+      } else {
+        bumpUnread(sid);
+        sendDesktopNotification(
+          s?.title || 'VibeDeck',
+          meta.isError ? '对话出错' : 'AI 回复完成',
+          sid
+        );
       }
       loadSessionList();
       break;
@@ -966,6 +1037,20 @@ document.addEventListener('keydown', (e) => {
       closeSessionTab(state.activeSessionId);
       return;
     }
+  }
+  // MRU tab switch: Ctrl/Cmd+Tab cycles through sessions by lastAccessed
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Tab') {
+    e.preventDefault();
+    const ids = getOrderedSessionIds();
+    if (ids.length < 2) return;
+    const idx = ids.indexOf(state.activeSessionId);
+    let nextIdx;
+    if (e.shiftKey) {
+      nextIdx = idx <= 0 ? ids.length - 1 : idx - 1;
+    } else {
+      nextIdx = idx < 0 || idx >= ids.length - 1 ? 0 : idx + 1;
+    }
+    setActiveSession(ids[nextIdx]);
   }
 });
 

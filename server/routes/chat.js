@@ -70,6 +70,7 @@ export function attachChatWS(server, opts = {}) {
         sessionId: t.sessionId,
         adapter: t.adapterId,
         busy: t.busy,
+        status: t.status,
         title: t.title,
         planState: t.planState,
       });

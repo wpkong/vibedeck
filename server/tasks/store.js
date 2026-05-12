@@ -38,7 +38,15 @@ export function loadTaskSnapshots() {
     const obj = JSON.parse(raw);
     if (!obj || !Array.isArray(obj.tasks)) return [];
     return obj.tasks;
-  } catch {
+  } catch (e) {
+    // Corrupted file — back it up so the user can inspect it, then start fresh.
+    const backup = `${STORE_FILE}.corrupted.${Date.now()}`;
+    try {
+      fs.renameSync(STORE_FILE, backup);
+      console.error('[vibe] tasks.json corrupted, backed up to', backup);
+    } catch {
+      // If rename fails, leave it in place and still return empty.
+    }
     return [];
   }
 }
@@ -48,6 +56,13 @@ let pendingSnapshots = null;
 
 // Coalesce rapid writes (e.g. several events updating lastActiveAt in a single
 // turn) into one disk write per ~500 ms.
+function writeAtomic(data) {
+  ensureDir();
+  const tmp = `${STORE_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ tasks: data }, null, 2));
+  fs.renameSync(tmp, STORE_FILE);
+}
+
 export function saveTaskSnapshots(snapshots) {
   pendingSnapshots = snapshots;
   if (saveTimer) return;
@@ -57,8 +72,7 @@ export function saveTaskSnapshots(snapshots) {
     pendingSnapshots = null;
     if (!snap) return;
     try {
-      ensureDir();
-      fs.writeFileSync(STORE_FILE, JSON.stringify({ tasks: snap }, null, 2));
+      writeAtomic(snap);
     } catch (e) {
       console.error('[vibe] failed to save tasks.json:', e.message);
     }
@@ -73,8 +87,7 @@ export function saveTaskSnapshotsSync(snapshots) {
     pendingSnapshots = null;
   }
   try {
-    ensureDir();
-    fs.writeFileSync(STORE_FILE, JSON.stringify({ tasks: snapshots }, null, 2));
+    writeAtomic(snapshots);
   } catch (e) {
     console.error('[vibe] failed to save tasks.json:', e.message);
   }

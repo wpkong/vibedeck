@@ -28,6 +28,13 @@ import { loadTaskSnapshots, saveTaskSnapshots } from './store.js';
 // memory buffer only needs to cover "events since this task became hot".
 const MAX_BUFFER_EVENTS = 5000;
 
+// Also cap total serialized size so a single huge diff doesn't blow up memory.
+const MAX_BUFFER_CHARS = 500_000;
+
+// How many tail events to persist to disk so that a restarted server can
+// replay recent context to re-attaching clients.
+const MAX_BUFFER_TAIL = 200;
+
 // How long a task must be idle (not busy + no attached clients) before it is
 // automatically garbage-collected. 5 minutes is long enough for a quick phone
 // lock or tab switch, short enough to avoid leaking memory overnight.
@@ -67,6 +74,9 @@ export class Task {
     // Plan mode state
     this.planState = 'idle'; // 'idle' | 'pending_approval'
     this.pendingPlan = null; // { originalText: string, planText: string } | null
+
+    // Rich status for UI (idle | streaming | tool_executing | completed | error)
+    this.status = 'idle';
   }
 
   /** Schedule GC if the task is idle (not busy and no clients). Cancelled on
@@ -121,9 +131,19 @@ export class Task {
     }
     this.lastActiveAt = Date.now();
 
-    // A turn just finished and the task may now be eligible for GC.
-    if (evt && evt.type === 'turn_done') {
+    // Status machine transitions
+    if (evt && evt.type === 'stream_message_start') {
+      this.status = 'streaming';
+    } else if (evt && evt.type === 'tool_use') {
+      this.status = 'tool_executing';
+    } else if (evt && evt.type === 'turn_done') {
+      this.status = 'completed';
       this._maybeScheduleGc();
+    } else if (evt && evt.type === 'error') {
+      this.status = 'error';
+    } else if (evt && evt.type === 'user') {
+      // New user message starts a new turn
+      this.status = 'streaming';
     }
 
     // Tag every event with our taskId so the frontend never has to guess
@@ -131,11 +151,25 @@ export class Task {
     const tagged = (evt && typeof evt === 'object') ? { ...evt, taskId: this.id } : evt;
 
     this.eventBuffer.push(tagged);
+    this._trimBuffer();
+    for (const sink of this.sinks) {
+      try { sink(tagged); } catch {}
+    }
+  }
+
+  _trimBuffer() {
+    // Trim by event count first
     if (this.eventBuffer.length > MAX_BUFFER_EVENTS) {
       this.eventBuffer.splice(0, this.eventBuffer.length - MAX_BUFFER_EVENTS);
     }
-    for (const sink of this.sinks) {
-      try { sink(tagged); } catch {}
+    // Then trim by total serialized size
+    let chars = 0;
+    for (let i = this.eventBuffer.length - 1; i >= 0; i--) {
+      chars += JSON.stringify(this.eventBuffer[i]).length;
+      if (chars > MAX_BUFFER_CHARS) {
+        this.eventBuffer.splice(0, i + 1);
+        break;
+      }
     }
   }
 
@@ -151,12 +185,34 @@ export class Task {
 
   /** Replay the buffered events to a single sink (used when a client attaches).
    *  Stream deltas from completed turns are collapsed so the client renders the
-   *  final text directly instead of re-animating character-by-character. */
-  replayInto(sink) {
+   *  final text directly instead of re-animating character-by-character.
+   *  Only the most recent `limit` events are replayed to keep attach fast.
+   *
+   *  Turn-boundary filtering: when the buffer spans multiple turns (e.g. a
+   *  previous turn's `turn_done` followed by the current turn's `user`), we
+   *  skip turn-end markers (`turn_done`, `result`) from completed turns so the
+   *  frontend doesn't render a premature "本轮结束" while the task is still
+   *  busy.  We locate the last `user` event in the replay window — everything
+   *  before that belongs to an earlier, already-completed turn. */
+  replayInto(sink, limit = 100) {
     const buf = this.eventBuffer;
+    const start = Math.max(0, buf.length - limit);
+
+    // Locate the last user event in the replay range.  Events before this
+    // point belong to earlier turns and should not reset the frontend's
+    // busy state or render turn-end markers.
+    let currentTurnStart = -1;
+    for (let i = buf.length - 1; i >= start; i--) {
+      if (buf[i]?.type === 'user') {
+        currentTurnStart = i;
+        break;
+      }
+    }
+    const TURN_END_TYPES = new Set(['turn_done', 'result']);
+
     // Find the last ongoing stream (stream_message_start with no following stop).
     let lastMsgStart = -1;
-    for (let i = buf.length - 1; i >= 0; i--) {
+    for (let i = buf.length - 1; i >= start; i--) {
       const t = buf[i]?.type;
       if (t === 'stream_message_stop') break;
       if (t === 'stream_message_start') {
@@ -173,11 +229,17 @@ export class Task {
       'stream_message_stop',
       'stream_finalize',
     ]);
-    for (let i = 0; i < buf.length; i++) {
+    for (let i = start; i < buf.length; i++) {
       const evt = buf[i];
       if (STREAM_TYPES.has(evt?.type)) {
         // Skip stream events from completed turns.
         if (!ongoing || i < lastMsgStart) continue;
+      }
+      // Skip turn-end markers (`turn_done`, `result`) from completed turns so
+      // the frontend doesn't render a premature "本轮结束" or cache stale
+      // cost/duration metadata that would be picked up by the next turn.
+      if (currentTurnStart !== -1 && i < currentTurnStart && TURN_END_TYPES.has(evt?.type)) {
+        continue;
       }
       try { sink(evt); } catch {}
     }
@@ -365,6 +427,9 @@ Proceed with execution.`;
   }
 
   toSnapshot() {
+    const tail = this.eventBuffer.slice(-MAX_BUFFER_TAIL);
+    // Validate each tail event before persisting
+    const bufferTail = tail.filter((e) => e && typeof e === 'object' && e.type && e.taskId === this.id);
     return {
       id: this.id,
       projectId: this.projectId,
@@ -374,6 +439,7 @@ Proceed with execution.`;
       permissionMode: this.permissionMode,
       createdAt: this.createdAt,
       lastActiveAt: this.lastActiveAt,
+      bufferTail,
     };
   }
 
@@ -385,6 +451,7 @@ Proceed with execution.`;
       sessionId: this.sessionId,
       title: this.title,
       busy: this.busy,
+      status: this.status,
       planState: this.planState,
       createdAt: this.createdAt,
       lastActiveAt: this.lastActiveAt,
@@ -426,6 +493,11 @@ export function hydrateFromDisk() {
       createdAt: s.createdAt || Date.now(),
       lastActiveAt: s.lastActiveAt || Date.now(),
     });
+    // Restore persisted buffer tail so re-attaching clients see recent context.
+    if (Array.isArray(s.bufferTail)) {
+      const valid = s.bufferTail.filter((e) => e && typeof e === 'object' && e.type && e.taskId === task.id);
+      task.eventBuffer.push(...valid);
+    }
     tasks.set(task.id, task);
     task._maybeScheduleGc();
   }
