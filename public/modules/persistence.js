@@ -14,19 +14,19 @@ export function persistFileState() {
   } catch {}
 }
 
-export function persistSessionState() {
+export function persistChatState() {
   if (state.restoring) return;
-  const k = storageKey('sessions');
+  const k = storageKey('chats');
   if (!k) return;
   const ids = [];
-  for (const [id, s] of state.sessions) {
+  for (const [id, s] of state.chats) {
     if (!s.isNew) ids.push(id);
   }
   try {
     localStorage.setItem(k, JSON.stringify({
       taskIds: ids,
-      activeTaskId: state.activeSessionId && state.sessions.get(state.activeSessionId) && !state.sessions.get(state.activeSessionId).isNew
-        ? state.activeSessionId
+      activeTaskId: state.activeChatId && state.chats.get(state.activeChatId) && !state.chats.get(state.activeChatId).isNew
+        ? state.activeChatId
         : null,
     }));
   } catch {}

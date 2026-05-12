@@ -8,7 +8,7 @@ import './modules/files.js';
 import './modules/git.js';
 import './modules/chat.js';
 import './modules/markdown.js';
-import './modules/sessions.js';
+import './modules/chats.js';
 import './modules/persistence.js';
 
 // ----------------- boot -----------------

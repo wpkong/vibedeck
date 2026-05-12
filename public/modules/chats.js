@@ -1,19 +1,19 @@
 import {
   api, state, $, $$, escapeHtml, formatRelativeTime, formatBytes, storageKey,
-  activeSession, adapterLabel, adapterBadge, generateUUID,
+  activeChat, adapterLabel, adapterBadge, generateUUID,
 } from './core.js';
 import { updateTabStatus, updateProviderUI } from './ui.js';
 import {
   addUser, addAssistant, addSystem, addTurnEnd, addError, addTodoList,
   addAskUserQuestion, addPermissionRequest, addPermissionDenied, addEditFile,
-  addPlanPreview, addSessionEndDivider,
+  addPlanPreview, addChatEndDivider,
   upsertToolBlock, addToolUse, addToolResult, scrollChatToBottom,
   currentChatContainer,
 } from './chat.js';
 import { renderMarkdown, stripIdeTags, looksLikeFilePath } from './markdown.js';
 import { loadTree, refreshTree, openFile, openDiff, closeOpen, renderTabs, renderActiveFile, refreshActiveFile } from './files.js';
 import { loadGit } from './git.js';
-import { persistFileState, persistSessionState } from './persistence.js';
+import { persistFileState, persistChatState } from './persistence.js';
 
 // ----------------- chat history (lazy load) -----------------
 const HISTORY_PAGE = 150;
@@ -59,7 +59,7 @@ export function renderSessionList() {
     li.querySelector('.ts').textContent = formatRelativeTime(s.lastTs || s.mtime);
     li.querySelector('.msgs').textContent = s.messageCount != null ? `${s.messageCount} 条` : '';
     li.querySelector('.size').textContent = formatBytes(s.size);
-    li.addEventListener('click', () => openHistorySessionTab(s));
+    li.addEventListener('click', () => openHistoryChatTab(s));
     ul.appendChild(li);
   }
 }
@@ -75,14 +75,14 @@ export function showActiveChat() {
   $('#chat-active').hidden = false;
 }
 
-export async function openHistorySessionTab(entry) {
+export async function openHistoryChatTab(entry) {
   const existingTaskId = entry.taskId;
-  if (existingTaskId && state.sessions.has(existingTaskId)) {
-    setActiveSession(existingTaskId);
+  if (existingTaskId && state.chats.has(existingTaskId)) {
+    setActiveChat(existingTaskId);
     try {
-      await connectSessionWS(existingTaskId);
+      await connectChatWS(existingTaskId);
     } catch (e) {
-      console.error('openHistorySessionTab reconnect failed', e);
+      console.error('openHistoryChatTab reconnect failed', e);
     }
     showActiveChat();
     return;
@@ -91,53 +91,53 @@ export async function openHistorySessionTab(entry) {
   const payload = { adapter: entry.adapter || state.currentAdapter, sessionId: entry.id };
   try {
     const t = await api(`/api/projects/${state.current}/tasks`, { method: 'POST', body: payload });
-    const s = newSessionEntry(t.id, false);
+    const s = newChatEntry(t.id, false);
     s.sessionId = entry.id;
     s.adapter = entry.adapter || state.currentAdapter;
     s.title = entry.title || '历史对话';
-    state.sessions.set(t.id, s);
-    setActiveSession(t.id);
+    state.chats.set(t.id, s);
+    setActiveChat(t.id);
     try {
-      await connectSessionWS(t.id);
+      await connectChatWS(t.id);
     } catch (e) {
-      closeSessionTab(t.id);
+      closeChatTab(t.id);
       throw e;
     }
     showActiveChat();
     renderChatTabs();
     // Load history into the tab
-    await refreshSessionMessages(t.id);
+    await refreshChatMessages(t.id);
   } catch (e) {
     addError('打开历史对话失败: ' + e.message);
   }
 }
 
-export async function openTaskTab(taskId) {
+export async function openChatTab(taskId) {
   try {
     const t = await api(`/api/tasks/${taskId}`);
     if (!t || !t.id) throw new Error('task not found');
-    const s = newSessionEntry(t.id, false);
+    const s = newChatEntry(t.id, false);
     s.sessionId = t.sessionId || null;
     s.adapter = t.adapter || state.currentAdapter;
     s.title = t.title || '对话';
     s.busy = t.busy || false;
-    state.sessions.set(t.id, s);
-    setActiveSession(t.id);
+    state.chats.set(t.id, s);
+    setActiveChat(t.id);
     try {
-      await connectSessionWS(t.id);
+      await connectChatWS(t.id);
     } catch (e) {
-      closeSessionTab(s.id);
+      closeChatTab(s.id);
       throw e;
     }
     showActiveChat();
     renderChatTabs();
-    await refreshSessionMessages(t.id);
+    await refreshChatMessages(t.id);
   } catch (e) {
-    console.error('openTaskTab failed', e);
+    console.error('openChatTab failed', e);
   }
 }
 
-export function newSessionEntry(id, isNew) {
+export function newChatEntry(id, isNew) {
   return {
     id,
     sessionId: null,
@@ -160,29 +160,29 @@ export function newSessionEntry(id, isNew) {
   };
 }
 
-export async function makeNewSessionTab() {
+export async function makeNewChatTab() {
   const id = generateUUID();
-  const s = newSessionEntry(id, true);
+  const s = newChatEntry(id, true);
   s.pendingCreate = { adapter: state.currentAdapter, sessionId: null };
-  state.sessions.set(id, s);
-  setActiveSession(id);
+  state.chats.set(id, s);
+  setActiveChat(id);
   showActiveChat();
   renderChatTabs();
   try {
-    await connectSessionWS(id);
+    await connectChatWS(id);
   } catch (e) {
-    console.error('makeNewSessionTab connect failed', e);
-    closeSessionTab(s.id);
+    console.error('makeNewChatTab connect failed', e);
+    closeChatTab(s.id);
   }
 }
 
-export function setActiveSession(id) {
-  const oldS = activeSession();
+export function setActiveChat(id) {
+  const oldS = activeChat();
   if (oldS && oldS.chatRoot) {
     oldS.chatRoot.style.display = 'none';
   }
-  state.activeSessionId = id;
-  const newS = activeSession();
+  state.activeChatId = id;
+  const newS = activeChat();
   if (newS) {
     newS.unreadCount = 0;
     newS.lastAccessed = Date.now();
@@ -192,14 +192,14 @@ export function setActiveSession(id) {
   if (newS) {
     if (!newS.chatRoot) {
       newS.chatRoot = document.createElement('div');
-      newS.chatRoot.className = 'session-chat-root';
-      newS.chatRoot.dataset.sessionId = newS.id;
+      newS.chatRoot.className = 'chat-root';
+      newS.chatRoot.dataset.chatId = newS.id;
       $('#chat-log').appendChild(newS.chatRoot);
     }
     newS.chatRoot.style.display = '';
     const needsRender = !newS.chatRoot.hasChildNodes() || newS.events.length !== (newS._renderedCount || 0);
     if (needsRender) {
-      renderActiveSession();
+      renderActiveChat();
     }
     requestAnimationFrame(() => {
       scrollChatToBottom();
@@ -209,34 +209,34 @@ export function setActiveSession(id) {
     $('#chat-log').innerHTML = '';
   }
   updateProviderUI();
-  persistSessionState();
+  persistChatState();
   requestAnimationFrame(() => pinLastUserMessage());
 }
 
-export function closeSessionTab(id) {
-  const s = state.sessions.get(id);
+export function closeChatTab(id) {
+  const s = state.chats.get(id);
   if (s) {
     if (s.ws) { try { s.ws.close(); } catch {} s.ws = null; }
     if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null; }
     if (s.chatRoot) { s.chatRoot.remove(); s.chatRoot = null; }
-    state.sessions.delete(id);
+    state.chats.delete(id);
   }
-  if (state.activeSessionId === id || !state.sessions.has(state.activeSessionId)) {
-    const remaining = Array.from(state.sessions.keys());
-    state.activeSessionId = remaining.length ? remaining[remaining.length - 1] : null;
-    if (state.activeSessionId) {
-      setActiveSession(state.activeSessionId);
+  if (state.activeChatId === id || !state.chats.has(state.activeChatId)) {
+    const remaining = Array.from(state.chats.keys());
+    state.activeChatId = remaining.length ? remaining[remaining.length - 1] : null;
+    if (state.activeChatId) {
+      setActiveChat(state.activeChatId);
     } else {
       showSessionList();
       $('#chat-log').innerHTML = '';
     }
   }
   renderChatTabs();
-  persistSessionState();
+  persistChatState();
 }
 
-function getOrderedSessionIds() {
-  return Array.from(state.sessions.entries())
+function getOrderedChatIds() {
+  return Array.from(state.chats.entries())
     .sort((a, b) => b[1].lastAccessed - a[1].lastAccessed)
     .map(([id]) => id);
 }
@@ -255,12 +255,12 @@ export function renderChatTabs() {
   container.appendChild(listBtn);
   // Render tabs in Map insertion order (i.e. creation order), so newly created
   // tabs land on the right end. MRU-based Ctrl/Cmd+Tab still uses
-  // getOrderedSessionIds().
-  for (const id of state.sessions.keys()) {
-    const s = state.sessions.get(id);
+  // getOrderedChatIds().
+  for (const id of state.chats.keys()) {
+    const s = state.chats.get(id);
     if (!s) continue;
     const btn = document.createElement('button');
-    btn.className = 'chat-tab' + (id === state.activeSessionId ? ' active' : '');
+    btn.className = 'chat-tab' + (id === state.activeChatId ? ' active' : '');
     btn.dataset.id = id;
     const label = document.createElement('span');
     label.className = 'tab-label';
@@ -277,10 +277,10 @@ export function renderChatTabs() {
     btn.addEventListener('click', (e) => {
       if (e.target.closest('.tab-close')) {
         e.stopPropagation();
-        closeSessionTab(id);
+        closeChatTab(id);
         return;
       }
-      setActiveSession(id);
+      setActiveChat(id);
     });
     // Desktop right-click context menu
     btn.addEventListener('contextmenu', (e) => {
@@ -304,16 +304,16 @@ export function renderChatTabs() {
     });
     container.appendChild(btn);
   }
-  for (const id of state.sessions.keys()) updateTabStatus(id);
+  for (const id of state.chats.keys()) updateTabStatus(id);
 }
 
-export function renderActiveSession() {
-  const s = activeSession();
+export function renderActiveChat() {
+  const s = activeChat();
   if (!s) return;
   if (!s.chatRoot) {
     s.chatRoot = document.createElement('div');
-    s.chatRoot.className = 'session-chat-root';
-    s.chatRoot.dataset.sessionId = s.id;
+    s.chatRoot.className = 'chat-root';
+    s.chatRoot.dataset.chatId = s.id;
     $('#chat-log').appendChild(s.chatRoot);
   }
   s.chatRoot.innerHTML = '';
@@ -347,7 +347,7 @@ export function renderHistoryHeader(s) {
 }
 
 export async function loadOlderHistory() {
-  const s = activeSession();
+  const s = activeChat();
   if (!s || !s.sessionId || s.history.loading || s.history.start <= 0) return;
   s.history.loading = true;
   const before = s.history.start;
@@ -392,26 +392,26 @@ export function renderEventToLog(evt, opts) {
     case 'edit_file': addEditFile(evt.filename, evt.snippet, evt.diff); break;
     case 'todo_list': addTodoList(evt.items); break;
     case 'error': addError(evt.text); break;
-    case 'session_end_divider': addSessionEndDivider(evt.taskId, opts); break;
+    case 'session_end_divider': addChatEndDivider(evt.taskId, opts); break;
     default: break;
   }
 }
 
-export function recordEvent(sessionId, evt) {
-  const s = state.sessions.get(sessionId);
+export function recordEvent(chatId, evt) {
+  const s = state.chats.get(sessionId);
   if (s) s.events.push(evt);
 }
 
-export async function refreshSessionMessages(taskId) {
-  const s = state.sessions.get(taskId);
+export async function refreshChatMessages(taskId) {
+  const s = state.chats.get(taskId);
   if (!s || s.isNew) return;
   if (!s.sessionId) return;
   try {
     const r = await api(`/api/projects/${state.current}/history?session=${encodeURIComponent(s.sessionId)}&limit=${HISTORY_PAGE}`);
     s.history = { total: r.total, start: r.start, end: r.end, loading: false };
     s.events = r.messages || [];
-    if (state.activeSessionId === taskId) {
-      renderActiveSession();
+    if (state.activeChatId === taskId) {
+      renderActiveChat();
       updateProviderUI();
       requestAnimationFrame(() => pinLastUserMessage());
     }
@@ -421,9 +421,9 @@ export async function refreshSessionMessages(taskId) {
 }
 
 // ----------------- websocket -----------------
-export function connectSessionWS(sessionId) {
-  const s = state.sessions.get(sessionId);
-  if (!s) return Promise.reject(new Error('no session'));
+export function connectChatWS(chatId) {
+  const s = state.chats.get(chatId);
+  if (!s) return Promise.reject(new Error('no chat'));
   if (s.ws && s.ws.readyState === 1 && s.wsConnected) return Promise.resolve();
   if (s.ws) { try { s.ws.close(); } catch {} s.ws = null; }
   if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null; }
@@ -436,12 +436,12 @@ export function connectSessionWS(sessionId) {
     s.wsConnected = false;
     updateTabStatus(s.id);
 
-    const sessionRef = { id: sessionId };
+    const sessionRef = { id: chatId };
     let resolved = false;
     let handshaked = false;
 
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'attach', taskId: sessionId }));
+      ws.send(JSON.stringify({ type: 'attach', taskId: chatId }));
     };
     ws.onmessage = (ev) => {
       let msg; try { msg = JSON.parse(ev.data); } catch { return; }
@@ -473,7 +473,7 @@ export function connectSessionWS(sessionId) {
         s.wsConnected = false;
         s.wsBusy = false;
         updateTabStatus(s.id);
-        if (s.id === state.activeSessionId) {
+        if (s.id === state.activeChatId) {
           $('#btn-send').disabled = false;
           $('#btn-abort').disabled = true;
         }
@@ -487,7 +487,7 @@ export function connectSessionWS(sessionId) {
         updateTabStatus(s.id);
         scheduleReconnect(s.id);
       }
-      if (s.id === state.activeSessionId) {
+      if (s.id === state.activeChatId) {
         $('#btn-send').disabled = false;
         $('#btn-abort').disabled = true;
       }
@@ -496,15 +496,15 @@ export function connectSessionWS(sessionId) {
   });
 }
 
-export function scheduleReconnect(sessionId) {
-  const s = state.sessions.get(sessionId);
+export function scheduleReconnect(chatId) {
+  const s = state.chats.get(chatId);
   if (!s) return;
   if (s.reconnectTimer) return;
   if (s.ws && s.ws.readyState === 1) return;
   s.reconnectTimer = setTimeout(() => {
     s.reconnectTimer = null;
     if (s.ws && s.ws.readyState === 1) return;
-    connectSessionWS(sessionId).catch(() => {
+    connectChatWS(chatId).catch(() => {
       // onclose/onerror will schedule the next retry
     });
   }, s.reconnectDelay);
@@ -525,12 +525,12 @@ export function debouncedRefreshAll() {
 let _titleFlashTimer = null;
 let _originalTitle = document.title;
 
-function bumpUnread(sid) {
-  if (sid === state.activeSessionId) return;
-  const s = state.sessions.get(sid);
+function bumpUnread(chatId) {
+  if (sid === state.activeChatId) return;
+  const s = state.chats.get(sid);
   if (!s) return;
   s.unreadCount = (s.unreadCount || 0) + 1;
-  updateTabStatus(sid);
+  updateTabStatus(chatId);
   _flashTitle();
 }
 
@@ -539,7 +539,7 @@ function _flashTitle() {
   _originalTitle = document.title;
   let flash = true;
   _titleFlashTimer = setInterval(() => {
-    const total = Array.from(state.sessions.values()).reduce((sum, s) => sum + (s.unreadCount || 0), 0);
+    const total = Array.from(state.chats.values()).reduce((sum, s) => sum + (s.unreadCount || 0), 0);
     if (total === 0) {
       clearInterval(_titleFlashTimer);
       _titleFlashTimer = null;
@@ -551,39 +551,39 @@ function _flashTitle() {
   }, 1200);
 }
 
-function sendDesktopNotification(title, body, sid) {
-  if (sid === state.activeSessionId) return;
+function sendDesktopNotification(title, body, chatId) {
+  if (sid === state.activeChatId) return;
   if (document.visibilityState === 'visible') return;
   if (!('Notification' in window)) return;
   if (Notification.permission === 'granted') {
     const n = new Notification(title, { body, icon: '/icon.png', tag: sid });
-    n.onclick = () => { window.focus(); setActiveSession(sid); };
+    n.onclick = () => { window.focus(); setActiveChat(sid); };
   } else if (Notification.permission !== 'denied') {
     Notification.requestPermission().then((p) => {
-      if (p === 'granted') sendDesktopNotification(title, body, sid);
+      if (p === 'granted') sendDesktopNotification(title, body, chatId);
     });
   }
 }
 
 export function handleWSMessage(msg, sessionRef) {
-  const sid = msg.taskId || sessionRef.id;
-  const s = state.sessions.get(sid) || state.sessions.get(sessionRef.id);
-  const isActive = (sid === state.activeSessionId) || (sessionRef.id === state.activeSessionId);
+  const chatId = msg.taskId || sessionRef.id;
+  const s = state.chats.get(chatId) || state.chats.get(sessionRef.id);
+  const isActive = (chatId === state.activeChatId) || (sessionRef.id === state.activeChatId);
   switch (msg.type) {
     case 'files_changed':
       debouncedRefreshAll();
       break;
     case 'hello':
-      if (s) { updateTabStatus(sid); }
+      if (s) { updateTabStatus(chatId); }
       break;
     case 'task_attached': {
       if (s) {
         if (msg.taskId && msg.taskId !== s.id) {
           const oldId = s.id;
-          state.sessions.delete(oldId);
+          state.chats.delete(oldId);
           s.id = msg.taskId;
-          state.sessions.set(msg.taskId, s);
-          if (state.activeSessionId === oldId) state.activeSessionId = msg.taskId;
+          state.chats.set(msg.taskId, s);
+          if (state.activeChatId === oldId) state.activeChatId = msg.taskId;
           sessionRef.id = msg.taskId;
         }
         s.wsConnected = true;
@@ -594,12 +594,12 @@ export function handleWSMessage(msg, sessionRef) {
         if (msg.title) s.title = msg.title;
         s.isNew = false;
         updateTabStatus(s.id);
-        if (s.id === state.activeSessionId) {
+        if (s.id === state.activeChatId) {
           $('#btn-send').disabled = s.wsBusy;
           $('#btn-abort').disabled = !s.wsBusy;
         }
         renderChatTabs();
-        persistSessionState();
+        persistChatState();
       }
       break;
     }
@@ -608,20 +608,20 @@ export function handleWSMessage(msg, sessionRef) {
         if (msg.sessionId) s.sessionId = msg.sessionId;
         if (msg.title) s.title = msg.title;
         renderChatTabs();
-        persistSessionState();
+        persistChatState();
       }
       break;
     }
     case 'detached': break;
     case 'ai_title':
-      if (s) applySessionTitle(msg.title, s);
+      if (s) applyChatTitle(msg.title, s);
       break;
     case 'todo_list':
       if (isActive) addTodoList(msg.items);
       break;
     case 'edit_file':
       if (isActive) addEditFile(msg.filename, msg.snippet, msg.diff);
-      else bumpUnread(sid);
+      else bumpUnread(chatId);
       break;
     case 'user': {
       if (s) s.events.push({ type: 'user', text: msg.text });
@@ -629,7 +629,7 @@ export function handleWSMessage(msg, sessionRef) {
         const el = addUser(msg.text);
         setPinnedContext(el, stripIdeTags(msg.text));
       }
-      setBusy(true, sid);
+      setBusy(true, chatId);
       break;
     }
     case 'system':
@@ -641,7 +641,33 @@ export function handleWSMessage(msg, sessionRef) {
       }
       break;
     case 'stream_message_start':
-      if (s) s.streamBlocks = new Map();
+      if (s) {
+        s.streamBlocks = new Map();
+        // If we receive a stream start while wsBusy is false, it means a turn
+        // was incorrectly marked as done (e.g. premature turn_done or stale
+        // history turn_end). Strip the bogus markers so new content renders
+        // cleanly and the UI busy state is restored.
+        if (!s.wsBusy) {
+          while (s.events.length >= 2 &&
+                 s.events[s.events.length - 1].type === 'session_end_divider' &&
+                 s.events[s.events.length - 2].type === 'turn_end') {
+            s.events.pop();
+            s.events.pop();
+          }
+          while (s.events.length && s.events[s.events.length - 1].type === 'turn_end') {
+            s.events.pop();
+          }
+          s.wsBusy = true;
+          if (isActive) {
+            const root = currentChatContainer();
+            const turnEnds = root?.querySelectorAll('.chat-turn-end');
+            const dividers = root?.querySelectorAll('.chat-session-end');
+            if (turnEnds?.length) turnEnds[turnEnds.length - 1].remove();
+            if (dividers?.length) dividers[dividers.length - 1].remove();
+            setBusy(true, sid);
+          }
+        }
+      }
       break;
     case 'stream_block_start': {
       let el, body;
@@ -715,7 +741,7 @@ export function handleWSMessage(msg, sessionRef) {
         if (s.streamBlocks) s.streamBlocks.clear();
       }
       if (isActive) addAssistant(msg.text, 'assistant');
-      else bumpUnread(sid);
+      else bumpUnread(chatId);
       break;
     case 'thinking':
       if (s) {
@@ -731,7 +757,7 @@ export function handleWSMessage(msg, sessionRef) {
     case 'tool_result':
       if (s) s.events.push({ type: 'tool_result', toolUseId: msg.toolUseId, output: msg.output, isError: msg.isError });
       if (isActive) addToolResult(msg);
-      else bumpUnread(sid);
+      else bumpUnread(chatId);
       break;
     case 'result': {
       if (s) {
@@ -761,22 +787,22 @@ export function handleWSMessage(msg, sessionRef) {
           isError: meta.isError,
         };
         s.events.push(evt);
-        s.events.push({ type: 'session_end_divider', taskId: sid });
+        s.events.push({ type: 'session_end_divider', taskId: chatId });
         s.lastResultMeta = null;
       }
       if (isActive) {
         addTurnEnd(meta);
-        addSessionEndDivider(sid);
-        setBusy(false, sid);
+        addChatEndDivider(sid);
+        setBusy(false, chatId);
         loadGit();
         refreshTree();
         if (state.activeKey) refreshActiveFile();
       } else {
-        bumpUnread(sid);
+        bumpUnread(chatId);
         sendDesktopNotification(
           s?.title || 'VibeDeck',
           meta.isError ? '对话出错' : 'AI 回复完成',
-          sid
+          chatId
         );
       }
       loadSessionList();
@@ -804,7 +830,7 @@ export function handleWSMessage(msg, sessionRef) {
         s.wsBusy = false;
       }
       if (isActive) {
-        setBusy(false, sid);
+        setBusy(false, chatId);
         addPlanPreview(msg.planText, () => {
           if (s && s.ws && s.ws.readyState === 1) {
             s.ws.send(JSON.stringify({ type: 'plan_approve' }));
@@ -824,7 +850,7 @@ export function handleWSMessage(msg, sessionRef) {
         s.wsBusy = false;
       }
       if (isActive) {
-        setBusy(false, sid);
+        setBusy(false, chatId);
         addSystem('计划已被拒绝');
       }
       break;
@@ -832,34 +858,34 @@ export function handleWSMessage(msg, sessionRef) {
     case 'error':
       if (s) {
         s.wsBusy = false;
-        s.events.push({ type: 'session_end_divider', taskId: sid });
+        s.events.push({ type: 'session_end_divider', taskId: chatId });
       }
       if (isActive) {
         addError(msg.message || 'unknown error');
-        addSessionEndDivider(sid);
-        setBusy(false, sid);
+        addChatEndDivider(sid);
+        setBusy(false, chatId);
       }
       break;
     default: break;
   }
 }
 
-export function applySessionTitle(title, s) {
+export function applyChatTitle(title, s) {
   if (!s || !title) return;
   s.title = title.slice(0, 60);
   renderChatTabs();
-  persistSessionState();
+  persistChatState();
 }
 
-export function renameSession(_oldId, _newId) {
+export function renameChat(_oldId, _newId) {
   // No-op stub for TaskManager architecture.
 }
 
-export function setBusy(busy, sessionId) {
-  const s = sessionId ? state.sessions.get(sessionId) : activeSession();
+export function setBusy(busy, chatId) {
+  const s = sessionId ? state.chats.get(sessionId) : activeChat();
   if (s) s.wsBusy = busy;
-  updateTabStatus(sessionId || state.activeSessionId);
-  if (s && s.id === state.activeSessionId) {
+  updateTabStatus(sessionId || state.activeChatId);
+  if (s && s.id === state.activeChatId) {
     $('#btn-send').disabled = busy;
     $('#btn-abort').disabled = !busy;
   }
@@ -884,7 +910,7 @@ export function hidePinnedContext() {
 }
 
 export function pinLastUserMessage() {
-  const s = activeSession();
+  const s = activeChat();
   if (!s) return;
   let lastText = '';
   for (let i = s.events.length - 1; i >= 0; i--) {
@@ -958,10 +984,10 @@ $('#chat-form').addEventListener('submit', async (e) => {
   const ta = $('#chat-input');
   const text = ta.value.trim();
   if (!text) return;
-  const s = activeSession();
+  const s = activeChat();
   if (!s) { addError('请先选择或新建一个对话'); return; }
   if (!s.ws || s.ws.readyState !== 1) {
-    try { await connectSessionWS(s.id); }
+    try { await connectChatWS(s.id); }
     catch { addError('WebSocket 未连接'); return; }
   }
   if (s.wsBusy) return;
@@ -973,11 +999,11 @@ $('#chat-form').addEventListener('submit', async (e) => {
   ta.value = '';
   ta.style.height = '';
   setBusy(true, s.id);
-  persistSessionState();
+  persistChatState();
 });
 
 $('#btn-send').disabled = true;
-$('#btn-new-chat').addEventListener('click', () => makeNewSessionTab());
+$('#btn-new-chat').addEventListener('click', () => makeNewChatTab());
 
 $('#chat-input').addEventListener('input', () => {
   const ta = $('#chat-input');
@@ -988,7 +1014,7 @@ $('#chat-input').addEventListener('input', () => {
 });
 
 $('#btn-reconnect').addEventListener('click', async () => {
-  const s = activeSession();
+  const s = activeChat();
   if (!s) return;
   // Tear down the current socket + local render state so the user gets a
   // visible "refresh flicker" on just this tab (we don't reload the page).
@@ -1007,20 +1033,20 @@ $('#btn-reconnect').addEventListener('click', async () => {
   try {
     // Re-attach: server replays the task's eventBuffer; handleWSMessage will
     // re-populate events + DOM as the replay arrives.
-    await connectSessionWS(s.id);
+    await connectChatWS(s.id);
     // Drop the placeholder so subsequent buffer-replay events append into a
     // clean root.
     if (s.chatRoot) s.chatRoot.innerHTML = '';
     // If we know the underlying adapter sessionId, prefer the persistent
     // jsonl history (more complete than the in-memory buffer of 5000 events).
-    if (s.sessionId) await refreshSessionMessages(s.id);
+    if (s.sessionId) await refreshChatMessages(s.id);
   } catch (e) {
     addError('重连失败: ' + (e?.message || e));
   }
 });
 
 $('#btn-abort').addEventListener('click', () => {
-  const s = activeSession();
+  const s = activeChat();
   if (s && s.ws && s.ws.readyState === 1) s.ws.send(JSON.stringify({ type: 'abort' }));
 });
 
@@ -1032,25 +1058,25 @@ document.addEventListener('keydown', (e) => {
       closeOpen(state.activeKey);
       return;
     }
-    if (document.body.dataset.active === 'chat' && state.activeSessionId) {
+    if (document.body.dataset.active === 'chat' && state.activeChatId) {
       e.preventDefault();
-      closeSessionTab(state.activeSessionId);
+      closeChatTab(state.activeChatId);
       return;
     }
   }
   // MRU tab switch: Ctrl/Cmd+Tab cycles through sessions by lastAccessed
   if ((e.metaKey || e.ctrlKey) && e.key === 'Tab') {
     e.preventDefault();
-    const ids = getOrderedSessionIds();
+    const ids = getOrderedChatIds();
     if (ids.length < 2) return;
-    const idx = ids.indexOf(state.activeSessionId);
+    const idx = ids.indexOf(state.activeChatId);
     let nextIdx;
     if (e.shiftKey) {
       nextIdx = idx <= 0 ? ids.length - 1 : idx - 1;
     } else {
       nextIdx = idx < 0 || idx >= ids.length - 1 ? 0 : idx + 1;
     }
-    setActiveSession(ids[nextIdx]);
+    setActiveChat(ids[nextIdx]);
   }
 });
 
@@ -1098,7 +1124,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('scroll', () => hideTabContextMenu(), true);
 
 // ----------------- persistence helpers -----------------
-export async function restoreFromSnapshot(savedFiles, savedSessions) {
+export async function restoreFromSnapshot(savedFiles, savedChats) {
   if (savedFiles && Array.isArray(savedFiles.openFiles)) {
     for (const f of savedFiles.openFiles) {
       if (f.kind === 'file') await openFile(f.path);
@@ -1118,15 +1144,15 @@ export async function restoreFromSnapshot(savedFiles, savedSessions) {
     }
     renderTabs(); renderActiveFile();
   }
-  if (savedSessions && Array.isArray(savedSessions.taskIds)) {
-    for (const tid of savedSessions.taskIds) {
-      await openTaskTab(tid);
+  if (savedChats && Array.isArray(savedChats.taskIds)) {
+    for (const tid of savedChats.taskIds) {
+      await openChatTab(tid);
     }
-    if (savedSessions.activeTaskId && state.sessions.has(savedSessions.activeTaskId)) {
-      setActiveSession(savedSessions.activeTaskId);
+    if (savedChats.activeTaskId && state.chats.has(savedChats.activeTaskId)) {
+      setActiveChat(savedChats.activeTaskId);
     } else {
-      const remaining = Array.from(state.sessions.keys());
-      if (remaining.length) setActiveSession(remaining[remaining.length - 1]);
+      const remaining = Array.from(state.chats.keys());
+      if (remaining.length) setActiveChat(remaining[remaining.length - 1]);
     }
   }
 }

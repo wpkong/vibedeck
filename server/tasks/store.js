@@ -15,14 +15,39 @@ import os from 'node:os';
 const STORE_DIR = path.join(os.homedir(), '.vibedeck');
 const STORE_FILE = path.join(STORE_DIR, 'tasks.json');
 
-// Migrate old store dir from the previous project name.
+// Migrate leftover state from the previous project name (~/.web-vibe).
+// We migrate at the *file* level rather than the directory level so that a
+// previous half-migration (e.g. ~/.vibedeck/ created by config.js while a
+// later writer dropped tasks.json back into ~/.web-vibe/) can still self-heal.
 const OLD_STORE_DIR = path.join(os.homedir(), '.web-vibe');
-if (fs.existsSync(OLD_STORE_DIR) && !fs.existsSync(STORE_DIR)) {
+const OLD_STORE_FILE = path.join(OLD_STORE_DIR, 'tasks.json');
+if (fs.existsSync(OLD_STORE_FILE)) {
   try {
-    fs.renameSync(OLD_STORE_DIR, STORE_DIR);
-    console.log('[vibe] migrated tasks store from ~/.web-vibe to ~/.vibedeck');
+    if (!fs.existsSync(STORE_DIR)) fs.mkdirSync(STORE_DIR, { recursive: true });
+    if (!fs.existsSync(STORE_FILE)) {
+      fs.renameSync(OLD_STORE_FILE, STORE_FILE);
+      console.log('[vibe] migrated tasks.json from ~/.web-vibe to ~/.vibedeck');
+    } else {
+      // Conflict: keep the new file untouched, rename the old one so the user
+      // can decide whether to merge by hand. Never silently overwrite.
+      const stamped = `${OLD_STORE_FILE}.bak.${Date.now()}`;
+      fs.renameSync(OLD_STORE_FILE, stamped);
+      console.log(`[vibe] kept ~/.vibedeck/tasks.json; old file moved to ${stamped}`);
+    }
   } catch (e) {
-    console.error('[vibe] failed to migrate store dir:', e.message);
+    console.error('[vibe] failed to migrate tasks.json:', e.message);
+  }
+}
+// Clean up the old directory if it's empty after the file-level moves above.
+if (fs.existsSync(OLD_STORE_DIR)) {
+  try {
+    const remaining = fs.readdirSync(OLD_STORE_DIR);
+    if (remaining.length === 0) {
+      fs.rmdirSync(OLD_STORE_DIR);
+      console.log('[vibe] removed empty ~/.web-vibe');
+    }
+  } catch {
+    // best effort
   }
 }
 

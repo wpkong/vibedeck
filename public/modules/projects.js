@@ -1,11 +1,11 @@
 import {
-  api, state, $, $$, storageKey, activeSession, formatBytes,
+  api, state, $, $$, storageKey, activeChat, formatBytes,
 } from './core.js';
 import { setActive, openDrawer, updateProviderUI } from './ui.js';
 import { loadTree, refreshTree, renderTabs, renderActiveFile } from './files.js';
 import { loadGit } from './git.js';
-import { loadSessionList, showSessionList, renderChatTabs, connectSessionWS, restoreFromSnapshot } from './sessions.js';
-import { persistFileState, persistSessionState } from './persistence.js';
+import { loadSessionList, showSessionList, renderChatTabs, connectChatWS, restoreFromSnapshot } from './chats.js';
+import { persistFileState, persistChatState } from './persistence.js';
 
 // ----------------- topbar / projects -----------------
 
@@ -125,21 +125,22 @@ export async function selectProject(id) {
   // Read previously persisted state BEFORE we clear, otherwise the renderTabs
   // call below would overwrite it with the empty initial state.
   const savedFiles = readStored(`web-vibe:project:${id}:openFiles`);
-  const savedSessions = readStored(`web-vibe:project:${id}:sessions`);
+  const savedChats = readStored(`web-vibe:project:${id}:chats`)
+    || readStored(`web-vibe:project:${id}:sessions`);
   state.restoring = true;
   state.openFiles = [];
   state.activeKey = null;
   state.previewKey = null;
-  // Close all per-session websockets when switching projects, and detach
+  // Close all per-chat websockets when switching projects, and detach
   // their chatRoot DOM nodes so messages from the previous project's tabs
   // don't bleed into the new project's chat log.
-  for (const s of state.sessions.values()) {
+  for (const s of state.chats.values()) {
     if (s.ws) { try { s.ws.close(); } catch {} s.ws = null; }
     if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null; }
     if (s.chatRoot) { try { s.chatRoot.remove(); } catch {} s.chatRoot = null; }
   }
-  state.sessions = new Map();
-  state.activeSessionId = null;
+  state.chats = new Map();
+  state.activeChatId = null;
   // Belt and suspenders: ensure no orphan chat content lingers in the DOM.
   $('#chat-log').innerHTML = '';
   state.availableSessions = [];
@@ -154,11 +155,11 @@ export async function selectProject(id) {
 
   await Promise.all([loadGit(), loadSessionList()]);
   await loadTree('');
-  await restoreFromSnapshot(savedFiles, savedSessions);
+  await restoreFromSnapshot(savedFiles, savedChats);
   state.restoring = false;
   // now persist current (possibly restored) state
   persistFileState();
-  persistSessionState();
+  persistChatState();
 }
 
 // ----------------- event listeners -----------------
@@ -177,8 +178,8 @@ $('#permission-select').addEventListener('change', async (e) => {
   state.permission = e.target.value;
   if (state.current) {
     try { await api(`/api/projects/${state.current}`, { method: 'PUT', body: { permissionMode: state.permission } }); } catch {}
-    const s = activeSession();
-    if (s) connectSessionWS(s.id);
+    const s = activeChat();
+    if (s) connectChatWS(s.id);
   }
 });
 

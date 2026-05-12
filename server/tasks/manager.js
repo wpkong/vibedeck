@@ -241,6 +241,12 @@ export class Task {
       if (currentTurnStart !== -1 && i < currentTurnStart && TURN_END_TYPES.has(evt?.type)) {
         continue;
       }
+      // If the turn-start user event was trimmed out of the buffer but the
+      // task is still busy, every turn_done/result in the window belongs to
+      // an earlier completed turn — skip them all.
+      if (currentTurnStart === -1 && this.busy && TURN_END_TYPES.has(evt?.type)) {
+        continue;
+      }
       try { sink(evt); } catch {}
     }
   }

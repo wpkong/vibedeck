@@ -1,4 +1,4 @@
-import { $, $$, state, activeSession, adapterLabel, clamp } from './core.js';
+import { $, $$, state, activeChat, adapterLabel, clamp } from './core.js';
 
 export function setActive(panel) {
   document.body.dataset.active = panel;
@@ -26,11 +26,11 @@ export function toggleDrawer() {
   else openDrawer();
 }
 
-export function updateTabStatus(sessionId) {
-  const s = state.sessions.get(sessionId);
+export function updateTabStatus(chatId) {
+  const s = state.chats.get(chatId);
   if (!s) return;
   for (const tab of $$('.chat-tab')) {
-    if (tab.dataset.id === sessionId) {
+    if (tab.dataset.id === chatId) {
       const dot = tab.querySelector('.tab-status-dot');
       if (!dot) return;
       let cls = '';
@@ -39,7 +39,7 @@ export function updateTabStatus(sessionId) {
       dot.className = 'tab-status-dot ' + cls;
       // Unread badge
       let badge = tab.querySelector('.tab-unread-badge');
-      if (s.unreadCount > 0 && sessionId !== state.activeSessionId) {
+      if (s.unreadCount > 0 && chatId !== state.activeChatId) {
         if (!badge) {
           badge = document.createElement('span');
           badge.className = 'tab-unread-badge';
@@ -56,7 +56,7 @@ export function updateTabStatus(sessionId) {
 }
 
 export function updateProviderUI() {
-  const s = activeSession();
+  const s = activeChat();
   const label = $('#provider-label');
   if (!label) return;
   if (!s) {

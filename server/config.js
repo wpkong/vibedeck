@@ -8,14 +8,37 @@ import crypto from 'node:crypto';
 const CONFIG_DIR = path.join(os.homedir(), '.vibedeck');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 
-// Migrate old config dir from the previous project name.
+// Migrate leftover config from the previous project name (~/.web-vibe).
+// File-level so a partial migration (one file moved, another left behind by
+// a stale writer) can finish itself on the next start. We never overwrite an
+// existing new file — conflicts are renamed to `.bak.<ts>` for manual review.
 const OLD_CONFIG_DIR = path.join(os.homedir(), '.web-vibe');
-if (fs.existsSync(OLD_CONFIG_DIR) && !fs.existsSync(CONFIG_DIR)) {
+const OLD_CONFIG_FILE = path.join(OLD_CONFIG_DIR, 'config.json');
+if (fs.existsSync(OLD_CONFIG_FILE)) {
   try {
-    fs.renameSync(OLD_CONFIG_DIR, CONFIG_DIR);
-    console.log('[vibe] migrated config from ~/.web-vibe to ~/.vibedeck');
+    if (!fs.existsSync(CONFIG_DIR)) fs.mkdirSync(CONFIG_DIR, { recursive: true });
+    if (!fs.existsSync(CONFIG_FILE)) {
+      fs.renameSync(OLD_CONFIG_FILE, CONFIG_FILE);
+      console.log('[vibe] migrated config.json from ~/.web-vibe to ~/.vibedeck');
+    } else {
+      const stamped = `${OLD_CONFIG_FILE}.bak.${Date.now()}`;
+      fs.renameSync(OLD_CONFIG_FILE, stamped);
+      console.log(`[vibe] kept ~/.vibedeck/config.json; old file moved to ${stamped}`);
+    }
   } catch (e) {
-    console.error('[vibe] failed to migrate config dir:', e.message);
+    console.error('[vibe] failed to migrate config.json:', e.message);
+  }
+}
+// Drop the old dir if there's nothing left in it.
+if (fs.existsSync(OLD_CONFIG_DIR)) {
+  try {
+    const remaining = fs.readdirSync(OLD_CONFIG_DIR);
+    if (remaining.length === 0) {
+      fs.rmdirSync(OLD_CONFIG_DIR);
+      console.log('[vibe] removed empty ~/.web-vibe');
+    }
+  } catch {
+    // best effort
   }
 }
 

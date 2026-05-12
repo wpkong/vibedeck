@@ -29,13 +29,13 @@ export const state = {
   // git
   gitRepos: [],
   gitFileStatus: {},   // path -> 'M'|'A'|'D'|'?'|'R'|'U'
-  // Tabs are keyed by *taskId* (uuid v4 issued by the backend TaskManager).
+  // Chats are keyed by *taskId* (uuid v4 issued by the backend TaskManager).
   // The frontend treats the taskId as the only identity it ever sees;
   // adapter sessionId (Claude SDK session_id, Kimi `kimi -r <id>`, ...) is
   // an internal detail kept on the entry for display purposes only.
-  // Map<taskId, sessionEntry>
-  sessions: new Map(),
-  activeSessionId: null,
+  // Map<taskId, chatEntry>
+  chats: new Map(),
+  activeChatId: null,
   // available historical sessions on disk (loaded from /sessions endpoint).
   // Each entry may carry `taskId` if a hot task is already bound to it.
   availableSessions: [],
@@ -137,8 +137,8 @@ export function extOf(p) {
   return m ? m[1].toLowerCase() : '';
 }
 
-export function activeSession() {
-  return state.activeSessionId ? state.sessions.get(state.activeSessionId) : null;
+export function activeChat() {
+  return state.activeChatId ? state.chats.get(state.activeChatId) : null;
 }
 
 export function adapterLabel(id) {

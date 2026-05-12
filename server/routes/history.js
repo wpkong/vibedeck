@@ -527,6 +527,15 @@ router.get('/history', async (req, res) => {
     } else {
       events = await readSession(session.file);
     }
+
+    // If this session is currently bound to a busy hot task, the turn is still
+    // ongoing — strip the synthesized trailing turn_end so the frontend doesn't
+    // render a premature "本轮结束" while new events are still streaming in.
+    const linkedTask = findTaskBySessionId(proj.id, session.adapter, session.id);
+    if (linkedTask?.busy && events.length && events[events.length - 1].type === 'turn_end') {
+      events.pop();
+    }
+
     const total = events.length;
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 500);
     const before = req.query.before != null ? Math.max(0, Math.min(total, Number(req.query.before))) : total;

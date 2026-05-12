@@ -1,10 +1,10 @@
-import { state, $, $$, escapeHtml, activeSession, adapterRole, displayPath } from './core.js';
+import { state, $, $$, escapeHtml, activeChat, adapterRole, displayPath } from './core.js';
 import { renderMarkdown, stripIdeTags, looksLikeFilePath, highlightToolCode } from './markdown.js';
 import { openFile } from './files.js';
 import { setActive } from './ui.js';
 
 export function currentChatContainer() {
-  const s = activeSession();
+  const s = activeChat();
   if (s && s.chatRoot) return s.chatRoot;
   return $('#chat-log');
 }
@@ -48,7 +48,7 @@ export function addAssistant(text, kind, opts) {
     const body = el.querySelector('.chat-body');
     body.textContent = (text || '').trim();
   } else {
-    const s = activeSession();
+    const s = activeChat();
     const roleAdapter = s?.adapter || state.currentAdapter;
     el.innerHTML = `<div class="chat-role">${adapterRole(roleAdapter)}</div><div class="chat-body"></div>`;
     const body = el.querySelector('.chat-body');
@@ -196,7 +196,7 @@ export function addAskUserQuestion(questions, toolUseId) {
         return;
       }
     }
-    const s = activeSession();
+    const s = activeChat();
     if (s && s.ws && s.ws.readyState === 1) {
       s.ws.send(JSON.stringify({
         type: 'tool_approve',
@@ -252,7 +252,7 @@ export function addPermissionRequest(msg) {
   const suggestions = msg.suggestions || [];
 
   const sendApproval = (action) => {
-    const s = activeSession();
+    const s = activeChat();
     if (!s || !s.ws || s.ws.readyState !== 1) {
       addError('WebSocket 未连接');
       return;
@@ -333,7 +333,7 @@ export function addPlanPreview(planText, onApprove, onReject) {
       onApprove();
     } else {
       // Fallback for replayed plans: use active session's WS
-      const s = activeSession();
+      const s = activeChat();
       if (s && s.ws && s.ws.readyState === 1) {
         s.ws.send(JSON.stringify({ type: 'plan_approve' }));
       }
@@ -347,7 +347,7 @@ export function addPlanPreview(planText, onApprove, onReject) {
     if (onReject) {
       onReject();
     } else {
-      const s = activeSession();
+      const s = activeChat();
       if (s && s.ws && s.ws.readyState === 1) {
         s.ws.send(JSON.stringify({ type: 'plan_reject' }));
       }
@@ -604,13 +604,13 @@ export function addToolResult(msg, opts) {
   return upsertToolBlock({ kind: 'result', ...msg }, opts);
 }
 
-export function addSessionEndDivider(taskId, opts) {
+export function addChatEndDivider(taskId, opts) {
   const el = document.createElement('div');
-  el.className = 'chat-msg chat-session-end';
+  el.className = 'chat-msg chat-end-divider';
   el.innerHTML = `
-    <div class="session-end-line"></div>
-    <div class="session-end-id" title="${escapeHtml(taskId)}">${escapeHtml(taskId)}</div>
-    <div class="session-end-line"></div>`;
+    <div class="chat-end-line"></div>
+    <div class="chat-end-id" title="${escapeHtml(taskId)}">${escapeHtml(taskId)}</div>
+    <div class="chat-end-line"></div>`;
   appendOrPrepend(el, opts);
   if (!opts) scrollChatToBottom();
   return el;
