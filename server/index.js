@@ -1,4 +1,4 @@
-// VibeDeck server entry. Express + ws on the same port.
+// vibedeck server entry. Express + ws on the same port.
 import express from 'express';
 import http from 'node:http';
 import path from 'node:path';

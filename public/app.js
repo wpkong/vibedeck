@@ -1,4 +1,4 @@
-// VibeDeck frontend entry point. Imports all modules to register their
+// vibedeck frontend entry point. Imports all modules to register their
 // side-effects (event listeners, initialisation IIFEs) then boots the app.
 
 import './modules/core.js';
