@@ -1,6 +1,7 @@
 import { state, $, $$, escapeHtml, activeChat, adapterRole, displayPath } from './core.js';
 import { renderMarkdown, stripIdeTags, looksLikeFilePath, highlightToolCode } from './markdown.js';
 import { openFile } from './files.js';
+import { openPlan, togglePlansPanel } from './plans.js';
 import { setActive } from './ui.js';
 
 export function currentChatContainer() {
@@ -359,6 +360,35 @@ export function addPlanPreview(planText, onApprove, onReject) {
   return el;
 }
 
+export function addPlanModeEnter(msg, opts) {
+  const el = document.createElement('div');
+  el.className = 'chat-msg chat-plan-enter';
+  const question = msg.input?.plan || msg.input?.question || '';
+  el.innerHTML = `<div class="chat-role">📋 计划模式</div>
+    <div class="chat-body">
+      <div class="plan-enter-text">AI 正在制定执行计划...</div>
+      ${question ? `<div class="plan-enter-question">${escapeHtml(question)}</div>` : ''}
+    </div>`;
+  appendOrPrepend(el, opts);
+  if (!opts) scrollChatToBottom();
+  return el;
+}
+
+export function addPlanSaved(msg, opts) {
+  const el = document.createElement('div');
+  el.className = 'chat-msg chat-plan-saved';
+  const safe = escapeHtml(msg.filename || '');
+  el.innerHTML = `<div class="chat-role">✅ 计划已保存</div>
+    <div class="chat-body">
+      <div class="plan-saved-text">
+        计划文件: <code class="plan-ref" data-plan="${safe}">${safe}</code>
+      </div>
+    </div>`;
+  appendOrPrepend(el, opts);
+  if (!opts) scrollChatToBottom();
+  return el;
+}
+
 export function addEditFile(filename, snippet, diff) {
   const el = document.createElement('div');
   el.className = 'chat-msg';
@@ -621,9 +651,200 @@ export function scrollChatToBottom() {
   log.scrollTop = log.scrollHeight;
 }
 
+// -------- message queue panel --------
+const QUEUE_LONG_PRESS_MS = 500;
+
+export function renderQueuePanel() {
+  const s = activeChat();
+  const panel = $('#queue-panel');
+  const list = panel?.querySelector('.queue-list');
+  const countEl = panel?.querySelector('.queue-count');
+  if (!panel || !list) return;
+
+  if (!s || !s.queue || !s.queue.length) {
+    panel.hidden = true;
+    return;
+  }
+
+  panel.hidden = false;
+  countEl.textContent = s.queue.length;
+  list.innerHTML = '';
+
+  s.queue.forEach((item, idx) => {
+    const li = document.createElement('li');
+    li.className = 'queue-item';
+    li.dataset.messageId = item.id;
+    li.dataset.idx = String(idx);
+    li.draggable = false;
+
+    const textSpan = document.createElement('span');
+    textSpan.className = 'queue-item-text';
+    textSpan.textContent = item.text.length > 80 ? item.text.slice(0, 80) + '…' : item.text;
+    textSpan.title = item.text;
+    li.appendChild(textSpan);
+
+    const actions = document.createElement('span');
+    actions.className = 'queue-item-actions';
+
+    const upBtn = document.createElement('button');
+    upBtn.className = 'queue-btn queue-up';
+    upBtn.title = '上移';
+    upBtn.textContent = '↑';
+    if (idx === 0) upBtn.disabled = true;
+    upBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      moveQueueItem(idx, idx - 1);
+    });
+
+    const downBtn = document.createElement('button');
+    downBtn.className = 'queue-btn queue-down';
+    downBtn.title = '下移';
+    downBtn.textContent = '↓';
+    if (idx === s.queue.length - 1) downBtn.disabled = true;
+    downBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      moveQueueItem(idx, idx + 1);
+    });
+
+    const removeBtn = document.createElement('button');
+    removeBtn.className = 'queue-btn queue-remove';
+    removeBtn.title = '移除';
+    removeBtn.textContent = '✕';
+    removeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (s.ws && s.ws.readyState === 1) {
+        s.ws.send(JSON.stringify({ type: 'queue_remove', messageId: item.id }));
+      }
+    });
+
+    const sendNowBtn = document.createElement('button');
+    sendNowBtn.className = 'queue-btn queue-send-now';
+    sendNowBtn.title = '立即发送（打断当前对话）';
+    sendNowBtn.textContent = '⚡';
+    sendNowBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (s.ws && s.ws.readyState === 1) {
+        s.ws.send(JSON.stringify({ type: 'queue_send_now', messageId: item.id }));
+      }
+    });
+
+    actions.appendChild(upBtn);
+    actions.appendChild(downBtn);
+    actions.appendChild(removeBtn);
+    actions.appendChild(sendNowBtn);
+    li.appendChild(actions);
+
+    // Long-press to enter reorder mode (mobile)
+    let longPressTimer = null;
+    let reorderActive = false;
+    let touchStartY = 0;
+
+    li.addEventListener('touchstart', (e) => {
+      touchStartY = e.touches[0].clientY;
+      longPressTimer = setTimeout(() => {
+        longPressTimer = null;
+        reorderActive = true;
+        li.classList.add('reordering');
+        // Vibrate on mobile for haptic feedback
+        if (navigator.vibrate) navigator.vibrate(15);
+      }, QUEUE_LONG_PRESS_MS);
+    }, { passive: true });
+
+    li.addEventListener('touchmove', (e) => {
+      if (longPressTimer) {
+        // If finger moved significantly, cancel long press
+        const dy = Math.abs(e.touches[0].clientY - touchStartY);
+        if (dy > 10) {
+          clearTimeout(longPressTimer);
+          longPressTimer = null;
+        }
+        return;
+      }
+      if (!reorderActive) return;
+      e.preventDefault();
+      // Find which item we're hovering over
+      const touchY = e.touches[0].clientY;
+      const items = list.querySelectorAll('.queue-item');
+      for (const other of items) {
+        if (other === li) continue;
+        const rect = other.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        other.classList.remove('drag-above', 'drag-below');
+        if (touchY < mid) {
+          other.classList.add('drag-above');
+        } else {
+          other.classList.add('drag-below');
+        }
+      }
+      // Actually swap when crossing midpoint
+      const target = document.elementFromPoint(e.touches[0].clientX, touchY);
+      const targetItem = target?.closest('.queue-item');
+      if (targetItem && targetItem !== li) {
+        const targetIdx = parseInt(targetItem.dataset.idx, 10);
+        if (!isNaN(targetIdx) && targetIdx !== idx) {
+          moveQueueItem(idx, targetIdx);
+          idx = targetIdx;
+          // Reset drag indicators
+          list.querySelectorAll('.queue-item').forEach(el => {
+            el.classList.remove('drag-above', 'drag-below');
+          });
+        }
+      }
+    });
+
+    li.addEventListener('touchend', () => {
+      if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+      if (reorderActive) {
+        reorderActive = false;
+        li.classList.remove('reordering');
+        list.querySelectorAll('.queue-item').forEach(el => {
+          el.classList.remove('drag-above', 'drag-below');
+        });
+      }
+    });
+
+    list.appendChild(li);
+  });
+}
+
+function moveQueueItem(fromIdx, toIdx) {
+  const s = activeChat();
+  if (!s || !s.queue || !s.ws || s.ws.readyState !== 1) return;
+  const ids = s.queue.map(m => m.id);
+  if (toIdx < 0 || toIdx >= ids.length) return;
+  // Swap in the local array for immediate feedback
+  const tmp = ids[fromIdx];
+  ids[fromIdx] = ids[toIdx];
+  ids[toIdx] = tmp;
+  s.ws.send(JSON.stringify({ type: 'queue_reorder', messageIds: ids }));
+}
+
+// Queue panel header click: toggle collapse
+(function bindQueueHeader() {
+  const header = document.querySelector('.queue-header');
+  if (header) {
+    header.addEventListener('click', () => {
+      const panel = document.getElementById('queue-panel');
+      if (panel) panel.classList.toggle('collapsed');
+    });
+  }
+})();
+
 // Click file paths in assistant messages or tool blocks to open them in code tab
 $('#chat-log').addEventListener('click', (e) => {
   if (!state.current) return;
+  // Plan file references in plan_saved blocks
+  const planRef = e.target.closest('.plan-ref');
+  if (planRef) {
+    e.preventDefault();
+    e.stopPropagation();
+    const filename = planRef.dataset.plan || planRef.textContent.trim();
+    if (filename) {
+      togglePlansPanel(true);
+      openPlan(filename);
+    }
+    return;
+  }
   // Tool file paths in chat-tool headers
   const tf = e.target.closest('.tool-file');
   if (tf) {

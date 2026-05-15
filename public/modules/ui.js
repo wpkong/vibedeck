@@ -69,11 +69,6 @@ export function updateProviderUI() {
   label.title = `当前: ${name}`;
 }
 
-export function updateThinkingToggleUI() {
-  const btn = $('#btn-thinking-toggle');
-  btn.style.opacity = state.thinkingOpen ? '1' : '0.45';
-}
-
 // ---- theme toggle ----
 const THEME_MODES = ['auto', 'light', 'dark'];
 const THEME_STORAGE_KEY = 'web-vibe:theme';
@@ -98,22 +93,10 @@ export function applyThemeMode(mode, persist = true) {
   // Sync mobile browser chrome bar to the active theme.
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', isThemeLight(mode) ? '#f8fafc' : '#0d1117');
-  updateThemeToggleUI();
   updateThemeModeButtons();
 }
 
-export function updateThemeToggleUI() {
-  const btn = $('#btn-theme-toggle');
-  if (!btn) return;
-  const icon = themeMode === 'light' ? '☀️' : themeMode === 'dark' ? '🌙' : '🌓';
-  const label =
-    themeMode === 'auto' ? '跟随系统' :
-    themeMode === 'light' ? '浅色' : '深色';
-  btn.textContent = icon;
-  btn.title = `主题：${label}（点击切换）`;
-  btn.setAttribute('aria-label', `主题：${label}`);
-}
-
+// ---- theme mode buttons (settings panel) ----
 export function updateThemeModeButtons() {
   $$('.theme-mode-group .theme-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.theme === themeMode);
@@ -134,12 +117,6 @@ export function updateThemeModeButtons() {
     else if (sysThemeMQ.addListener) sysThemeMQ.addListener('change', onSysChange);
   }
 })();
-
-$('#btn-theme-toggle').addEventListener('click', () => {
-  const idx = THEME_MODES.indexOf(themeMode);
-  const next = THEME_MODES[(idx + 1) % THEME_MODES.length];
-  applyThemeMode(next);
-});
 
 $$('.theme-mode-group .theme-btn').forEach((btn) => {
   btn.addEventListener('click', (e) => {
@@ -230,21 +207,24 @@ $$('#settings-panel .font-btn').forEach((btn) => {
   });
 });
 
-// ---- thinking toggle ----
-$('#btn-thinking-toggle').addEventListener('click', () => {
-  state.thinkingOpen = !state.thinkingOpen;
-  try { localStorage.setItem('web-vibe:thinking-open', state.thinkingOpen ? '1' : '0'); } catch {}
-  updateThinkingToggleUI();
-  if (state.thinkingOpen) {
-    // Expand only the newest thinking block
-    const all = $$('.thinking-details');
-    all.forEach((d) => d.removeAttribute('open'));
-    if (all.length) all[all.length - 1].setAttribute('open', '');
-  } else {
-    // Collapse all
-    $$('.thinking-details').forEach((d) => d.removeAttribute('open'));
-  }
-});
+// ---- thinking toggle (in settings panel) ----
+const thinkingCheckbox = $('#setting-thinking-toggle');
+if (thinkingCheckbox) {
+  thinkingCheckbox.checked = state.thinkingOpen;
+  thinkingCheckbox.addEventListener('change', () => {
+    state.thinkingOpen = thinkingCheckbox.checked;
+    try { localStorage.setItem('web-vibe:thinking-open', state.thinkingOpen ? '1' : '0'); } catch {}
+    if (state.thinkingOpen) {
+      // Expand only the newest thinking block
+      const all = $$('.thinking-details');
+      all.forEach((d) => d.removeAttribute('open'));
+      if (all.length) all[all.length - 1].setAttribute('open', '');
+    } else {
+      // Collapse all
+      $$('.thinking-details').forEach((d) => d.removeAttribute('open'));
+    }
+  });
+}
 
 // ----------------- nav wiring -----------------
 $$('.nav-btn').forEach((b) => b.addEventListener('click', () => setActive(b.dataset.nav)));

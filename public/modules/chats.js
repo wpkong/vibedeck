@@ -6,9 +6,9 @@ import { updateTabStatus, updateProviderUI } from './ui.js';
 import {
   addUser, addAssistant, addSystem, addTurnEnd, addError, addTodoList,
   addAskUserQuestion, addPermissionRequest, addPermissionDenied, addEditFile,
-  addPlanPreview, addChatEndDivider,
+  addPlanPreview, addPlanModeEnter, addPlanSaved, addChatEndDivider,
   upsertToolBlock, addToolUse, addToolResult, scrollChatToBottom,
-  currentChatContainer,
+  currentChatContainer, renderQueuePanel,
 } from './chat.js';
 import { renderMarkdown, stripIdeTags, looksLikeFilePath } from './markdown.js';
 import { loadTree, refreshTree, openFile, openDiff, closeOpen, renderTabs, renderActiveFile, refreshActiveFile } from './files.js';
@@ -66,6 +66,8 @@ export function renderSessionList() {
 
 export function showSessionList() {
   hidePinnedContext();
+  state.activeChatId = null;
+  renderChatTabs();
   $('#session-list').hidden = false;
   $('#chat-active').hidden = true;
 }
@@ -157,6 +159,7 @@ export function newChatEntry(id, isNew) {
     chatRoot: null,
     unreadCount: 0,
     lastAccessed: Date.now(),
+    queue: [],
   };
 }
 
@@ -209,6 +212,7 @@ export function setActiveChat(id) {
     $('#chat-log').innerHTML = '';
   }
   updateProviderUI();
+  renderQueuePanel();
   persistChatState();
   requestAnimationFrame(() => pinLastUserMessage());
 }
@@ -250,7 +254,7 @@ export function renderChatTabs() {
   const listBtn = document.createElement('button');
   listBtn.className = 'chat-tab list-btn';
   listBtn.title = '对话列表';
-  listBtn.textContent = '📋';
+  listBtn.textContent = '💬';
   listBtn.addEventListener('click', () => showSessionList());
   container.appendChild(listBtn);
   // Render tabs in Map insertion order (i.e. creation order), so newly created
@@ -389,6 +393,8 @@ export function renderEventToLog(evt, opts) {
     case 'ask_user_question': addAskUserQuestion(evt.questions, evt.toolUseId, opts); break;
     case 'plan_preview': addPlanPreview(evt.planText); break;
     case 'plan_rejected': addSystem('计划已被拒绝'); break;
+    case 'plan_mode_enter': addPlanModeEnter(evt, opts); break;
+    case 'plan_saved': addPlanSaved(evt, opts); break;
     case 'edit_file': addEditFile(evt.filename, evt.snippet, evt.diff); break;
     case 'todo_list': addTodoList(evt.items); break;
     case 'error': addError(evt.text); break;
@@ -593,6 +599,7 @@ export function handleWSMessage(msg, sessionRef) {
         if (msg.adapter) s.adapter = msg.adapter;
         if (msg.title) s.title = msg.title;
         s.isNew = false;
+        if (Array.isArray(msg.queue)) { s.queue = msg.queue; if (isActive) renderQueuePanel(); }
         updateTabStatus(s.id);
         if (s.id === state.activeChatId) {
           $('#btn-send').disabled = s.wsBusy;
@@ -603,6 +610,12 @@ export function handleWSMessage(msg, sessionRef) {
       }
       break;
     }
+    case 'queue_updated':
+      if (s) {
+        s.queue = Array.isArray(msg.queue) ? msg.queue : [];
+        if (isActive) renderQueuePanel();
+      }
+      break;
     case 'task_meta': {
       if (s) {
         if (msg.sessionId) s.sessionId = msg.sessionId;
@@ -735,21 +748,52 @@ export function handleWSMessage(msg, sessionRef) {
       if (s) s.events.push({ type: msg.kind === 'thinking' ? 'thinking' : 'assistant', text: msg.text });
       break;
     }
-    case 'assistant':
-      if (s) {
-        s.events.push({ type: 'assistant', text: msg.text });
-        if (s.streamBlocks) s.streamBlocks.clear();
+    case 'assistant': {
+      if (s) s.events.push({ type: 'assistant', text: msg.text });
+      if (isActive) {
+        // If a stream already rendered this text block, finalize it in-place
+        // instead of creating a duplicate DOM element.
+        let finalized = false;
+        if (s?.streamBlocks) {
+          for (const [idx, block] of s.streamBlocks) {
+            if (block.kind === 'text' && block.body) {
+              block.body.innerHTML = renderMarkdown(msg.text);
+              block.body.querySelectorAll('code').forEach((c) => {
+                if (looksLikeFilePath(c.textContent.trim())) c.classList.add('file-ref');
+              });
+              finalized = true;
+            }
+          }
+          s.streamBlocks.clear();
+        }
+        if (!finalized) addAssistant(msg.text, 'assistant');
+      } else {
+        if (s?.streamBlocks) s.streamBlocks.clear();
+        bumpUnread(chatId);
       }
-      if (isActive) addAssistant(msg.text, 'assistant');
-      else bumpUnread(chatId);
       break;
-    case 'thinking':
-      if (s) {
-        s.events.push({ type: 'thinking', text: msg.text });
-        if (s.streamBlocks) s.streamBlocks.clear();
+    }
+    case 'thinking': {
+      if (s) s.events.push({ type: 'thinking', text: msg.text });
+      if (isActive) {
+        // If a stream already rendered this thinking block, finalize it in-place
+        // instead of creating a duplicate DOM element.
+        let finalized = false;
+        if (s?.streamBlocks) {
+          for (const [idx, block] of s.streamBlocks) {
+            if (block.kind === 'thinking' && block.body) {
+              block.body.textContent = (msg.text || '').trim();
+              finalized = true;
+            }
+          }
+          s.streamBlocks.clear();
+        }
+        if (!finalized) addAssistant(msg.text, 'thinking');
+      } else {
+        if (s?.streamBlocks) s.streamBlocks.clear();
       }
-      if (isActive) addAssistant(msg.text, 'thinking');
       break;
+    }
     case 'tool_use':
       if (s) s.events.push({ type: 'tool_use', id: msg.id, name: msg.name, input: msg.input });
       if (isActive) addToolUse(msg);
@@ -855,6 +899,14 @@ export function handleWSMessage(msg, sessionRef) {
       }
       break;
     }
+    case 'plan_mode_enter':
+      if (s) s.events.push({ type: 'plan_mode_enter', id: msg.id, input: msg.input });
+      if (isActive) addPlanModeEnter(msg);
+      break;
+    case 'plan_saved':
+      if (s) s.events.push({ type: 'plan_saved', filename: msg.filename, planText: msg.planText });
+      if (isActive) addPlanSaved(msg);
+      break;
     case 'error':
       if (s) {
         s.wsBusy = false;
@@ -990,7 +1042,13 @@ $('#chat-form').addEventListener('submit', async (e) => {
     try { await connectChatWS(s.id); }
     catch { addError('WebSocket 未连接'); return; }
   }
-  if (s.wsBusy) return;
+  if (s.wsBusy) {
+    // Enqueue the message instead of dropping it.
+    s.ws.send(JSON.stringify({ type: 'enqueue', text }));
+    ta.value = '';
+    ta.style.height = '';
+    return;
+  }
   if (s.title === '新对话') {
     s.title = stripIdeTags(text).slice(0, 40);
     renderChatTabs();

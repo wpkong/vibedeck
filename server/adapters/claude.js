@@ -27,6 +27,8 @@ export class ClaudeAdapter extends AIAdapter {
     this.abortController = null;
     // Pending tool approvals: toolUseId -> { resolve, toolName, input, resolved }
     this.pendingApprovals = new Map();
+    // Track tool names by toolUseId so we can disambiguate tool_result events
+    this._toolNameByUseId = new Map();
     // 'acceptEdits' | 'plan' | 'bypassPermissions' | 'default' | 'auto' | 'dontAsk'
     this.permissionMode = opts?.permissionMode || 'default';
     this.allowedTools = opts?.allowedTools || null;
@@ -141,7 +143,18 @@ export class ClaudeAdapter extends AIAdapter {
     console.log('[vibe/claude] resolveApproval:', toolUseId, 'behavior:', result?.behavior, 'found:', !!pending, 'pending count:', this.pendingApprovals.size);
     if (!pending || pending.resolved) return false;
     pending.resolved = true;
-    pending.resolve({ ...result, toolUseID: toolUseId });
+    // The SDK's Zod schema requires `updatedInput` to be a Record (not optional
+    // at runtime, despite what the TS type declaration says). Always supply a
+    // record so the union validation passes.
+    const cleaned = { toolUseID: toolUseId };
+    for (const [k, v] of Object.entries(result)) {
+      if (v !== undefined) cleaned[k] = v;
+    }
+    if (cleaned.behavior === 'allow' && !cleaned.updatedInput) {
+      cleaned.updatedInput = {};
+    }
+    console.log('[vibe/claude] resolveApproval cleaned:', JSON.stringify(cleaned));
+    pending.resolve(cleaned);
     this.pendingApprovals.delete(toolUseId);
     return true;
   }
@@ -228,12 +241,30 @@ export class ClaudeAdapter extends AIAdapter {
         const toolResults = [];
         for (const b of blocks) {
           if (b.type === 'tool_result') {
-            toolResults.push({
+            const toolName = this._toolNameByUseId.get(b.tool_use_id);
+            const result = {
               type: 'tool_result',
               toolUseId: b.tool_use_id,
               output: extractTextFromContent(b.content),
               isError: Boolean(b.is_error),
-            });
+            };
+            // Detect ExitPlanMode completion — extract plan filename from output
+            if (toolName === 'ExitPlanMode') {
+              const outputStr = String(result.output);
+              const planMatch = outputStr.match(/\.claude\/plans\/([^\s)\]]+\.md)/);
+              if (planMatch) {
+                try {
+                  this.onEvent?.({
+                    type: 'plan_saved',
+                    filename: planMatch[1],
+                    planText: outputStr,
+                    toolUseId: b.tool_use_id,
+                  });
+                } catch {}
+              }
+            }
+            this._toolNameByUseId.delete(b.tool_use_id);
+            toolResults.push(result);
           }
         }
         if (toolResults.length === 1) return toolResults[0];
@@ -249,12 +280,21 @@ export class ClaudeAdapter extends AIAdapter {
           } else if (b.type === 'thinking' && b.thinking) {
             events.push({ type: 'thinking', text: b.thinking });
           } else if (b.type === 'tool_use') {
-            events.push({
-              type: 'tool_use',
-              id: b.id,
-              name: b.name,
-              input: b.input,
-            });
+            this._toolNameByUseId.set(b.id, b.name);
+            if (b.name === 'EnterPlanMode') {
+              events.push({
+                type: 'plan_mode_enter',
+                id: b.id,
+                input: b.input,
+              });
+            } else {
+              events.push({
+                type: 'tool_use',
+                id: b.id,
+                name: b.name,
+                input: b.input,
+              });
+            }
           }
         }
         if (events.length === 1) return events[0];

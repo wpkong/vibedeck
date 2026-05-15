@@ -28,11 +28,14 @@
     <div class="select-wrap">
       <select id="project-select" aria-label="项目"></select>
     </div>
-    <button id="btn-edit-project" class="icon-btn" aria-label="编辑项目" title="编辑项目" hidden>✏️</button>
-    <button id="btn-del-project" class="icon-btn" aria-label="删除项目" title="删除项目" hidden>🗑️</button>
-    <button id="btn-add-project" class="icon-btn" aria-label="添加项目" title="添加项目">＋</button>
-    <button id="btn-thinking-toggle" class="icon-btn" aria-label="思考" title="切换思考展开/折叠">💭</button>
-    <button id="btn-theme-toggle" class="icon-btn" aria-label="主题" title="切换深色/浅色主题">🌓</button>
+    <div class="project-menu-wrap">
+      <button id="btn-project-menu" class="icon-btn" aria-label="项目操作" title="项目操作">⋯</button>
+      <div id="project-menu" class="project-menu" hidden>
+        <button class="project-menu-item" data-action="add">＋ 添加项目</button>
+        <button class="project-menu-item" data-action="edit">✏️ 编辑项目</button>
+        <button class="project-menu-item" data-action="delete">🗑️ 删除项目</button>
+      </div>
+    </div>
     <button id="btn-settings" class="icon-btn" aria-label="设置" title="设置">⚙️</button>
   </header>
 
@@ -97,6 +100,13 @@
               <span class="pinned-text"></span>
             </div>
             <div id="chat-log" class="chat-log" aria-live="polite"></div>
+            <div id="queue-panel" class="queue-panel" hidden>
+              <div class="queue-header">
+                <span class="queue-title">⏳ 等待发送 (<span class="queue-count">0</span>)</span>
+                <button type="button" class="queue-toggle" title="展开/折叠">▾</button>
+              </div>
+              <ul class="queue-list"></ul>
+            </div>
             <form id="chat-form" class="chat-form" autocomplete="off">
               <div class="chat-input-wrap">
                 <textarea id="chat-input" rows="1"></textarea>
@@ -110,6 +120,7 @@
                 </select>
                 <span id="provider-label" class="provider-label"></span>
                 <div class="chat-actions-right">
+                  <button type="button" id="btn-plans" class="icon-btn-sm" title="计划预览">📋</button>
                   <button type="button" id="btn-reconnect" class="icon-btn-sm" title="重连">↻</button>
                   <button type="button" id="btn-abort" class="icon-btn-sm" disabled title="停止">⏹</button>
                   <button type="submit" id="btn-send" class="icon-btn-sm primary-icon" title="发送">➤</button>
@@ -142,6 +153,24 @@
     <div class="ctx-item" data-action="copy-task-id">复制 task id</div>
   </div>
 
+  <!-- Plans panel -->
+  <div id="plans-panel" class="plans-panel" hidden>
+    <div class="plans-head">
+      <span>计划预览</span>
+      <button id="btn-plans-close" class="icon-btn-sm" title="关闭">×</button>
+    </div>
+    <div class="plans-body">
+      <ul id="plans-list" class="plans-list"></ul>
+      <div id="plans-content" class="plans-content" hidden>
+        <div class="plans-content-head">
+          <button id="btn-plans-back" class="icon-btn-sm" title="返回列表">←</button>
+          <span id="plans-filename"></span>
+        </div>
+        <div id="plans-render" class="plans-render markdown-body"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Settings panel -->
   <div id="settings-panel" class="settings-panel" hidden>
     <div class="settings-head">
@@ -155,6 +184,15 @@
           <button type="button" class="theme-btn" data-theme="auto" title="跟随系统">🌓</button>
           <button type="button" class="theme-btn" data-theme="light" title="浅色">☀️</button>
           <button type="button" class="theme-btn" data-theme="dark" title="深色">🌙</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <label>默认展开思考</label>
+        <div class="setting-control">
+          <label class="toggle-switch">
+            <input type="checkbox" id="setting-thinking-toggle">
+            <span class="toggle-track"></span>
+          </label>
         </div>
       </div>
       <div class="setting-row">

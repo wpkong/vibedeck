@@ -77,6 +77,16 @@ export class Task {
 
     // Rich status for UI (idle | streaming | tool_executing | completed | error)
     this.status = 'idle';
+
+    // Message queue: messages enqueued while the task is busy. Drains
+    // automatically after each turn ends (FIFO unless reordered / moved
+    // to front via the queue API). Persisted in tasks.json so that the
+    // queue survives server restarts. Each item: { id, text, addedAt }.
+    this.messageQueue = [];
+
+    // Plan files discovered during this task's session (filenames like
+    // 'velvet-bouncing-bumblebee.md'). Persisted in tasks.json.
+    this.planFiles = [];
   }
 
   /** Schedule GC if the task is idle (not busy and no clients). Cancelled on
@@ -97,6 +107,17 @@ export class Task {
       clearTimeout(this._gcTimer);
       this._gcTimer = null;
     }
+  }
+
+  /** Record a plan file discovered during this task's session. */
+  addPlanFile(filename) {
+    if (typeof filename !== 'string' || !filename.endsWith('.md')) return false;
+    if (!this.planFiles.includes(filename)) {
+      this.planFiles.push(filename);
+      _scheduleSave();
+      return true;
+    }
+    return false;
   }
 
   /** Lazily build the adapter and start ingesting its events into our buffer. */
@@ -146,6 +167,11 @@ export class Task {
       this.status = 'streaming';
     }
 
+    // Track plan files discovered during this session
+    if (evt && evt.type === 'plan_saved' && evt.filename) {
+      this.addPlanFile(evt.filename);
+    }
+
     // Tag every event with our taskId so the frontend never has to guess
     // which task it belongs to (helps multi-task multi-tab sanity-checking).
     const tagged = (evt && typeof evt === 'object') ? { ...evt, taskId: this.id } : evt;
@@ -176,6 +202,15 @@ export class Task {
   attach(sink) {
     this.sinks.add(sink);
     this._cancelGc();
+    // Surface the current queue state to the newcomer (task_attached itself
+    // already carries this, but a fresh sink should also see it via a regular
+    // queue_updated so it can run the same reducer path).
+    if (this.messageQueue.length > 0) {
+      try { sink({ type: 'queue_updated', queue: this._queueSnapshot(), taskId: this.id }); } catch {}
+    }
+    // If we're idle but have queued messages waiting (e.g. after a server
+    // restart or after a turn ended while no clients were attached), drain.
+    this._drainQueue();
   }
 
   detach(sink) {
@@ -310,6 +345,7 @@ export class Task {
         durationMs: Date.now() - turnStart,
         aborted: Boolean(result?.aborted),
       });
+      this._drainQueue();
     }
   }
 
@@ -335,6 +371,7 @@ export class Task {
         durationMs: Date.now() - turnStart,
         aborted: Boolean(result?.aborted),
       });
+      this._drainQueue();
     }
   }
 
@@ -394,6 +431,7 @@ Proceed with execution.`;
         durationMs: Date.now() - turnStart,
         aborted: Boolean(result?.aborted),
       });
+      this._drainQueue();
     }
     return true;
   }
@@ -410,6 +448,113 @@ Proceed with execution.`;
     if (this.adapter) {
       try { this.adapter.abort(); } catch {}
     }
+  }
+
+  // ---- Message queue ---------------------------------------------------
+  //
+  // Messages enqueued while the task is busy. Drains FIFO after each turn
+  // ends. `queue_updated` is broadcast (not buffered) on every mutation;
+  // the current snapshot is also bundled into `task_attached` so newly
+  // attaching clients see the queue immediately.
+
+  _queueSnapshot() {
+    return this.messageQueue.map((m) => ({ id: m.id, text: m.text, addedAt: m.addedAt }));
+  }
+
+  /** Broadcast an event to all sinks WITHOUT touching the event buffer.
+   *  Use this for ephemeral state-snapshot signals (e.g. queue_updated)
+   *  whose value is always the latest snapshot rather than a log entry. */
+  _broadcast(evt) {
+    const tagged = (evt && typeof evt === 'object') ? { ...evt, taskId: this.id } : evt;
+    for (const sink of this.sinks) {
+      try { sink(tagged); } catch {}
+    }
+  }
+
+  _emitQueueUpdate() {
+    this._broadcast({ type: 'queue_updated', queue: this._queueSnapshot() });
+    _scheduleSave();
+  }
+
+  enqueueMessage(text) {
+    const trimmed = String(text == null ? '' : text).trim();
+    if (!trimmed) return null;
+    const item = { id: randomUUID(), text: trimmed, addedAt: Date.now() };
+    this.messageQueue.push(item);
+    this._emitQueueUpdate();
+    return item;
+  }
+
+  removeFromQueue(messageId) {
+    const idx = this.messageQueue.findIndex((m) => m.id === messageId);
+    if (idx === -1) return false;
+    this.messageQueue.splice(idx, 1);
+    this._emitQueueUpdate();
+    return true;
+  }
+
+  reorderQueue(messageIds) {
+    if (!Array.isArray(messageIds)) return false;
+    const currentIds = this.messageQueue.map((m) => m.id);
+    if (messageIds.length !== currentIds.length) return false;
+    const wanted = new Set(messageIds);
+    if (wanted.size !== currentIds.length) return false;
+    for (const id of currentIds) if (!wanted.has(id)) return false;
+    const byId = new Map(this.messageQueue.map((m) => [m.id, m]));
+    this.messageQueue = messageIds.map((id) => byId.get(id));
+    this._emitQueueUpdate();
+    return true;
+  }
+
+  moveQueuedToFront(messageId) {
+    const idx = this.messageQueue.findIndex((m) => m.id === messageId);
+    if (idx === -1) return false;
+    if (idx === 0) return true;
+    const [item] = this.messageQueue.splice(idx, 1);
+    this.messageQueue.unshift(item);
+    this._emitQueueUpdate();
+    return true;
+  }
+
+  /** Force a queued message to be sent immediately, aborting the current
+   *  turn if necessary. If the task is idle, sends the message directly. */
+  sendQueuedNow(messageId) {
+    const item = this.messageQueue.find((m) => m.id === messageId);
+    if (!item) return false;
+    if (this.busy) {
+      // Move to front so when the abort lands the drain picks this up first.
+      this.moveQueuedToFront(messageId);
+      try { this.abort(); } catch {}
+      return true;
+    }
+    if (this.permissionMode === 'plan' && this.planState !== 'idle') {
+      // Can't take over a pending plan; just move it to the front so user
+      // sees it'll go next.
+      this.moveQueuedToFront(messageId);
+      return true;
+    }
+    // Idle: pop and send. _drainQueue path keeps the semantics consistent.
+    this.removeFromQueue(messageId);
+    this.send(item.text).catch((e) => {
+      console.warn('[task] sendQueuedNow direct send failed:', e?.message || e);
+    });
+    return true;
+  }
+
+  /** Pop the next queued message (if any) and start sending it. Safe to
+   *  call from a turn's finally — `send()` sets busy synchronously, so the
+   *  next external send observes the new busy=true and enqueues. */
+  _drainQueue() {
+    if (this.busy) return;
+    if (this.permissionMode === 'plan' && this.planState !== 'idle') return;
+    if (this.messageQueue.length === 0) return;
+    const next = this.messageQueue.shift();
+    this._emitQueueUpdate();
+    // Fire and forget; if it throws synchronously (PLAN_PENDING etc.) we log
+    // and the remaining queue waits for the next opportunity.
+    this.send(next.text).catch((e) => {
+      console.warn('[task] queue drain send failed:', e?.message || e);
+    });
   }
 
   resolveApproval(toolUseId, result) {
@@ -446,6 +591,8 @@ Proceed with execution.`;
       createdAt: this.createdAt,
       lastActiveAt: this.lastActiveAt,
       bufferTail,
+      messageQueue: this.messageQueue.map((m) => ({ id: m.id, text: m.text, addedAt: m.addedAt })),
+      planFiles: [...this.planFiles],
     };
   }
 
@@ -459,6 +606,7 @@ Proceed with execution.`;
       busy: this.busy,
       status: this.status,
       planState: this.planState,
+      queueSize: this.messageQueue.length,
       createdAt: this.createdAt,
       lastActiveAt: this.lastActiveAt,
       hasAdapter: Boolean(this.adapter),
@@ -504,6 +652,14 @@ export function hydrateFromDisk() {
       const valid = s.bufferTail.filter((e) => e && typeof e === 'object' && e.type && e.taskId === task.id);
       task.eventBuffer.push(...valid);
     }
+    // Restore persisted message queue so queued messages survive restarts.
+    if (Array.isArray(s.messageQueue)) {
+      task.messageQueue = s.messageQueue.filter((m) => m && m.id && m.text);
+    }
+    // Restore plan file associations.
+    if (Array.isArray(s.planFiles)) {
+      task.planFiles = s.planFiles.filter((f) => typeof f === 'string' && f.endsWith('.md'));
+    }
     tasks.set(task.id, task);
     task._maybeScheduleGc();
   }
@@ -535,6 +691,18 @@ export function getTask(id) {
 
 export function listTasksByProject(projectId) {
   return [...tasks.values()].filter((t) => t.projectId === projectId);
+}
+
+/** Collect plan filenames from all tasks in a project, optionally excluding one. */
+export function getPlanFilenamesByProject(projectId, excludeTaskId) {
+  const names = new Set();
+  for (const t of tasks.values()) {
+    if (t.projectId === projectId && Array.isArray(t.planFiles)) {
+      if (excludeTaskId && t.id === excludeTaskId) continue;
+      for (const f of t.planFiles) names.add(f);
+    }
+  }
+  return [...names];
 }
 
 /** Find an existing task that is already bound to this adapter sessionId. */

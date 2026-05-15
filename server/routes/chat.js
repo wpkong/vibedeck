@@ -14,6 +14,10 @@
 //   { type: 'detach' }              Detach without closing the socket.
 //   { type: 'send', text }          Send a user message into the attached task.
 //   { type: 'abort' }               Abort the current turn of the attached task.
+//   { type: 'enqueue', text }        Enqueue a message for later sending.
+//   { type: 'queue_remove', messageId }         Remove a queued message.
+//   { type: 'queue_reorder', messageIds }       Reorder the message queue.
+//   { type: 'queue_send_now', messageId }       Force-send a queued message now.
 //   { type: 'tool_approve', toolUseId, behavior?, updatedInput?, updatedPermissions? }
 //   { type: 'tool_deny',    toolUseId, message? }
 //   { type: 'plan_approve' }        Approve a pending plan (plan mode only).
@@ -73,6 +77,7 @@ export function attachChatWS(server, opts = {}) {
         status: t.status,
         title: t.title,
         planState: t.planState,
+        queue: t._queueSnapshot(),
       });
       t.replayInto(sink);
       t.attach(sink);
@@ -184,6 +189,32 @@ export function attachChatWS(server, opts = {}) {
         return;
       }
 
+      if (msg.type === 'enqueue') {
+        const text = msg.text;
+        if (!text || !text.trim()) { safeSend({ type: 'error', message: 'empty message' }); return; }
+        const item = task.enqueueMessage(text);
+        if (item) safeSend({ type: 'queued', item, taskId: task.id });
+        return;
+      }
+
+      if (msg.type === 'queue_remove') {
+        if (!msg.messageId) { safeSend({ type: 'error', message: 'missing messageId' }); return; }
+        task.removeFromQueue(msg.messageId);
+        return;
+      }
+
+      if (msg.type === 'queue_reorder') {
+        if (!Array.isArray(msg.messageIds)) { safeSend({ type: 'error', message: 'missing messageIds' }); return; }
+        task.reorderQueue(msg.messageIds);
+        return;
+      }
+
+      if (msg.type === 'queue_send_now') {
+        if (!msg.messageId) { safeSend({ type: 'error', message: 'missing messageId' }); return; }
+        task.sendQueuedNow(msg.messageId);
+        return;
+      }
+
       if (msg.type === 'send') {
         const text = msg.text;
         if (!text || !text.trim()) { safeSend({ type: 'error', message: 'empty message' }); return; }
@@ -193,7 +224,10 @@ export function attachChatWS(server, opts = {}) {
           await startedTask.send(text);
         } catch (e) {
           if (e?.code === 'TURN_BUSY') {
-            safeSend({ type: 'error', message: 'turn in progress' });
+            // Auto-enqueue: task is busy, queue the message instead of erroring.
+            const item = startedTask.enqueueMessage(text);
+            if (item) safeSend({ type: 'queued', item, taskId: startedTask.id });
+            else safeSend({ type: 'error', message: 'turn in progress' });
           } else if (e?.code === 'PLAN_PENDING') {
             safeSend({ type: 'error', message: 'plan pending approval — approve or reject before sending' });
           } else if (e?.code === 'PLAN_EXECUTING') {

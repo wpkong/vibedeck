@@ -100,9 +100,10 @@ export async function loadProjects() {
     setEmptyState('请添加一个本地项目以开始');
   }
 
-  // Toggle edit/delete buttons based on whether any project exists
-  $('#btn-edit-project').hidden = !state.projects.length;
-  $('#btn-del-project').hidden = !state.projects.length;
+  // Toggle edit/delete menu items based on whether any project exists
+  const hasProjects = !!state.projects.length;
+  $$('.project-menu-item[data-action="edit"]').forEach((el) => { el.disabled = !hasProjects; });
+  $$('.project-menu-item[data-action="delete"]').forEach((el) => { el.disabled = !hasProjects; });
 }
 
 export function setEmptyState(msg) {
@@ -183,13 +184,68 @@ $('#permission-select').addEventListener('change', async (e) => {
   }
 });
 
-// ----------------- add project -----------------
-$('#btn-add-project').addEventListener('click', () => {
-  const dlg = $('#dlg-add-project');
-  $('#add-path').value = ''; $('#add-name').value = '';
-  if (typeof dlg.showModal === 'function') dlg.showModal();
-  else dlg.setAttribute('open', '');
-  hidePathAutocomplete();
+// ----------------- project menu dropdown -----------------
+const menuToggle = $('#btn-project-menu');
+const menu = $('#project-menu');
+
+function openProjectMenu() {
+  menu.hidden = false;
+}
+function closeProjectMenu() {
+  menu.hidden = true;
+}
+function toggleProjectMenu() {
+  if (menu.hidden) openProjectMenu();
+  else closeProjectMenu();
+}
+
+menuToggle.addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleProjectMenu();
+});
+
+// Close on outside click
+document.addEventListener('click', (e) => {
+  if (!menu.hidden && !menu.contains(e.target) && e.target !== menuToggle) {
+    closeProjectMenu();
+  }
+});
+
+// Menu item actions
+menu.addEventListener('click', (e) => {
+  const item = e.target.closest('.project-menu-item');
+  if (!item) return;
+  const action = item.dataset.action;
+  closeProjectMenu();
+
+  if (action === 'add') {
+    const dlg = $('#dlg-add-project');
+    $('#add-path').value = ''; $('#add-name').value = '';
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
+    hidePathAutocomplete();
+  } else if (action === 'edit') {
+    const proj = state.projects.find((p) => p.id === state.current);
+    if (!proj) return;
+    $('#edit-path').value = proj.path;
+    $('#edit-name').value = proj.name || '';
+    const dlg = $('#dlg-edit-project');
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
+  } else if (action === 'delete') {
+    const proj = state.projects.find((p) => p.id === state.current);
+    if (!proj) return;
+    if (!confirm(`确定删除项目 "${proj.name}" 吗？\n这不会删除本地文件。`)) return;
+    (async () => {
+      try {
+        await api(`/api/projects/${state.current}`, { method: 'DELETE' });
+        state.current = null;
+        await loadProjects();
+      } catch (err) {
+        alert('删除项目失败: ' + err.message);
+      }
+    })();
+  }
 });
 
 // ---- path autocomplete ----
@@ -328,17 +384,7 @@ $('#form-add-project').addEventListener('submit', async (e) => {
   }
 });
 
-// ----------------- edit project -----------------
-$('#btn-edit-project').addEventListener('click', () => {
-  const proj = state.projects.find((p) => p.id === state.current);
-  if (!proj) return;
-  $('#edit-path').value = proj.path;
-  $('#edit-name').value = proj.name || '';
-  const dlg = $('#dlg-edit-project');
-  if (typeof dlg.showModal === 'function') dlg.showModal();
-  else dlg.setAttribute('open', '');
-});
-
+// ---- edit form submission stays, bound to the dialog form ----
 $('#form-edit-project').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!state.current) return;
@@ -352,16 +398,4 @@ $('#form-edit-project').addEventListener('submit', async (e) => {
   }
 });
 
-// ----------------- delete project -----------------
-$('#btn-del-project').addEventListener('click', async () => {
-  const proj = state.projects.find((p) => p.id === state.current);
-  if (!proj) return;
-  if (!confirm(`确定删除项目 "${proj.name}" 吗？\n这不会删除本地文件。`)) return;
-  try {
-    await api(`/api/projects/${state.current}`, { method: 'DELETE' });
-    state.current = null;
-    await loadProjects();
-  } catch (err) {
-    alert('删除项目失败: ' + err.message);
-  }
-});
+// delete project now handled by project-menu dropdown above

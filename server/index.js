@@ -8,6 +8,7 @@ import files from './routes/files.js';
 import git from './routes/git.js';
 import history from './routes/history.js';
 import filesystem from './routes/filesystem.js';
+import plans, { taskPlansRouter } from './routes/plans.js';
 import { projectsRouter as tasksOnProjects, byIdRouter as tasksById } from './routes/tasks.js';
 import { attachChatWS } from './routes/chat.js';
 import { loadConfig, getProject } from './config.js';
@@ -45,7 +46,9 @@ export function createApp() {
   app.use('/api/projects/:id', history);
   app.use('/api/projects/:id', tasksOnProjects);
   app.use('/api/tasks', tasksById);
+  app.use('/api/tasks', taskPlansRouter);
   app.use('/api/fs', filesystem);
+  app.use('/api/plans', plans);
 
   app.use(express.static(PUBLIC_DIR, { index: 'index.html', extensions: ['html'] }));
 
