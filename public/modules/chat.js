@@ -830,6 +830,300 @@ function moveQueueItem(fromIdx, toIdx) {
   }
 })();
 
+// ---- agent block (sub-agent launched via Agent tool) ----
+
+export function addAgentBlock(msg, opts) {
+  const el = document.createElement('div');
+  el.className = 'chat-msg chat-agent';
+  if (msg.toolUseId) el.dataset.toolUseId = msg.toolUseId;
+
+  const subagentType = msg.subagentType || '';
+  const description = msg.description || msg.prompt || '';
+  const agentId = msg.agentId || '';
+  const outputFile = msg.outputFile || '';
+  const hasOutput = !!(agentId && outputFile);
+
+  // Build details sections
+  let detailsHtml = '';
+  if (description) {
+    const shortDesc = description.length > 200 ? description.slice(0, 200) + '…' : description;
+    detailsHtml += `<div class="agent-desc">${escapeHtml(shortDesc)}</div>`;
+  }
+  if (subagentType) {
+    detailsHtml += `<div class="agent-meta-row"><span class="agent-meta-label">类型</span> <code>${escapeHtml(subagentType)}</code></div>`;
+  }
+  if (agentId) {
+    detailsHtml += `<div class="agent-meta-row"><span class="agent-meta-label">ID</span> <code class="agent-id" title="${escapeHtml(agentId)}">${escapeHtml(agentId.slice(0, 16))}…</code></div>`;
+  }
+  if (outputFile) {
+    const shortPath = outputFile.split('/').slice(-3).join('/');
+    detailsHtml += `<div class="agent-meta-row"><span class="agent-meta-label">输出</span> <code class="agent-ofile" title="${escapeHtml(outputFile)}">…/${escapeHtml(shortPath)}</code></div>`;
+  }
+
+  // Action buttons
+  let actionsHtml = '';
+  if (hasOutput) {
+    actionsHtml = `<button class="agent-btn agent-view-btn" data-agent-id="${escapeHtml(agentId)}" data-output-file="${escapeHtml(outputFile)}">📄 查看输出</button>`;
+  }
+
+  el.innerHTML = `
+    <details class="agent-details" open>
+      <summary class="chat-role">🤖 <span class="agent-label">Sub-agent</span></summary>
+      <div class="chat-body">
+        ${detailsHtml}
+        ${actionsHtml ? `<div class="agent-actions">${actionsHtml}</div>` : ''}
+      </div>
+    </details>`;
+
+  // Bind "View Output" button
+  if (hasOutput) {
+    el.querySelector('.agent-view-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showAgentOutput(agentId, outputFile, description);
+    });
+  }
+
+  appendOrPrepend(el, opts);
+  if (!opts) scrollChatToBottom();
+  return el;
+}
+
+// ---- agent output modal ----
+
+let _agentPollTimer = null;
+let _agentModalEl = null;
+
+export function showAgentOutput(agentId, outputFile, title) {
+  // Remove any existing modal
+  closeAgentModal();
+
+  const overlay = document.createElement('div');
+  overlay.className = 'agent-modal-overlay';
+  overlay.id = 'agent-modal-overlay';
+
+  const shortId = agentId ? agentId.slice(0, 12) : 'agent';
+  const modalTitle = title
+    ? (title.length > 40 ? title.slice(0, 40) + '…' : title)
+    : `Agent ${shortId}`;
+
+  overlay.innerHTML = `
+    <div class="agent-modal" id="agent-modal">
+      <div class="agent-modal-header">
+        <span class="agent-modal-title">🤖 ${escapeHtml(modalTitle)}</span>
+        <span class="agent-modal-status" id="agent-modal-status">加载中…</span>
+        <button class="agent-modal-close" id="agent-modal-close">✕</button>
+      </div>
+      <div class="agent-modal-body" id="agent-modal-body">
+        <div class="agent-modal-loading">正在加载 agent 输出…</div>
+      </div>
+    </div>`;
+
+  document.body.appendChild(overlay);
+  _agentModalEl = overlay;
+
+  // Close handlers
+  overlay.querySelector('#agent-modal-close').addEventListener('click', closeAgentModal);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeAgentModal();
+  });
+  document.addEventListener('keydown', onAgentModalKey);
+
+  // Start polling
+  let lastLineCount = 0;
+  let eof = false;
+
+  async function poll() {
+    if (!_agentModalEl) return; // Modal was closed
+    try {
+      const url = `/api/agent-output?file=${encodeURIComponent(outputFile)}&after=${lastLineCount}`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        updateAgentStatus(`错误: ${res.status}`);
+        return;
+      }
+      const data = await res.json();
+      eof = data.eof;
+
+      if (data.lines && data.lines.length > 0) {
+        const body = _agentModalEl?.querySelector('#agent-modal-body');
+        if (!body) return;
+
+        // Remove loading placeholder on first data
+        const loadingEl = body.querySelector('.agent-modal-loading');
+        if (loadingEl) loadingEl.remove();
+
+        for (const evt of data.lines) {
+          renderAgentOutputEvent(evt, body);
+        }
+
+        // Auto-scroll the modal body
+        body.scrollTop = body.scrollHeight;
+
+        lastLineCount = data.lineCount;
+      }
+
+      if (eof) {
+        updateAgentStatus('已完成');
+        stopAgentPoll();
+      } else {
+        updateAgentStatus('运行中…');
+      }
+    } catch (err) {
+      updateAgentStatus(`连接错误: ${err.message}`);
+    }
+  }
+
+  function updateAgentStatus(text) {
+    const statusEl = _agentModalEl?.querySelector('#agent-modal-status');
+    if (statusEl) statusEl.textContent = text;
+  }
+
+  // Initial fetch, then poll every 2s
+  poll();
+  _agentPollTimer = setInterval(() => {
+    if (eof) {
+      stopAgentPoll();
+      return;
+    }
+    poll();
+  }, 2000);
+}
+
+export function closeAgentModal() {
+  if (_agentPollTimer) {
+    clearInterval(_agentPollTimer);
+    _agentPollTimer = null;
+  }
+  if (_agentModalEl) {
+    _agentModalEl.remove();
+    _agentModalEl = null;
+  }
+  document.removeEventListener('keydown', onAgentModalKey);
+}
+
+function stopAgentPoll() {
+  if (_agentPollTimer) {
+    clearInterval(_agentPollTimer);
+    _agentPollTimer = null;
+  }
+}
+
+function onAgentModalKey(e) {
+  if (e.key === 'Escape') {
+    closeAgentModal();
+  }
+}
+
+// Render a single event from agent output into the modal body.
+// Reuses existing rendering patterns (assistant, thinking, tool_use, etc.)
+function renderAgentOutputEvent(evt, container) {
+  const el = document.createElement('div');
+
+  switch (evt.type) {
+    case 'user': {
+      el.className = 'chat-msg chat-user';
+      el.innerHTML = `<div class="chat-role">你</div><div class="chat-body"></div>`;
+      el.querySelector('.chat-body').textContent = stripIdeTags(evt.text || '');
+      break;
+    }
+    case 'assistant': {
+      el.className = 'chat-msg chat-assistant';
+      el.innerHTML = `<div class="chat-role">Agent</div><div class="chat-body"></div>`;
+      const body = el.querySelector('.chat-body');
+      body.innerHTML = renderMarkdown(evt.text || '');
+      body.querySelectorAll('code').forEach((c) => {
+        // Import looksLikeFilePath locally equivalent
+        if (looksLikeFilePath(c.textContent.trim())) c.classList.add('file-ref');
+      });
+      break;
+    }
+    case 'thinking': {
+      el.className = 'chat-msg chat-thinking';
+      el.innerHTML = `
+        <details class="thinking-details" open>
+          <summary class="chat-role">💭 思考</summary>
+          <div class="chat-body"></div>
+        </details>`;
+      el.querySelector('.chat-body').textContent = (evt.text || '').trim();
+      break;
+    }
+    case 'tool_use': {
+      el.className = 'chat-msg chat-tool';
+      const toolName = evt.name || 'Tool';
+      const inputStr = typeof evt.input === 'string' ? evt.input : JSON.stringify(evt.input, null, 2);
+      const isBash = toolName === 'Bash' && evt.input?.command;
+      let bodyHtml = '';
+      if (isBash) {
+        bodyHtml = `<div class="tool-cmd"><span class="tool-cmd-label">$</span> ${escapeHtml(evt.input.command)}</div>`;
+      } else {
+        bodyHtml = `<details class="tool-section"><summary>输入</summary><pre><code>${escapeHtml(inputStr)}</code></pre></details>`;
+      }
+      el.innerHTML = `
+        <details class="tool-details" open>
+          <summary class="chat-role">🔧 <span class="tool-name">${escapeHtml(toolName)}</span></summary>
+          <div class="chat-body">${bodyHtml}</div>
+        </details>`;
+      break;
+    }
+    case 'tool_result': {
+      el.className = 'chat-msg chat-tool' + (evt.isError ? ' chat-error' : '');
+      const out = (evt.output || '').toString();
+      el.innerHTML = `
+        <details class="tool-details">
+          <summary class="chat-role">🔧 工具结果</summary>
+          <div class="chat-body">
+            <details class="tool-section">
+              <summary>输出</summary>
+              <pre><code>${escapeHtml(out)}</code></pre>
+            </details>
+          </div>
+        </details>`;
+      break;
+    }
+    case 'turn_end': {
+      el.className = 'chat-msg chat-turn-end';
+      const parts = ['Agent 完成'];
+      if (evt.durationMs) parts.push(`${(evt.durationMs / 1000).toFixed(1)}s`);
+      if (evt.costUsd) parts.push(`$${evt.costUsd.toFixed(4)}`);
+      el.innerHTML = `<span class="turn-end-label">${parts.join(' · ')}</span>`;
+      break;
+    }
+    case 'system': {
+      el.className = 'chat-msg chat-system';
+      el.textContent = evt.text || '';
+      break;
+    }
+    case 'edit_file': {
+      el.className = 'chat-msg chat-system';
+      el.innerHTML = `✏️ 编辑了 <code>${escapeHtml(evt.filename || '')}</code>`;
+      break;
+    }
+    case 'todo_list': {
+      if (!evt.items?.length) { el.remove(); return; }
+      el.className = 'chat-msg chat-todo';
+      const done = evt.items.filter((i) => i.status === 'completed').length;
+      const total = evt.items.length;
+      const items = evt.items.map((i) => {
+        const icon = i.status === 'completed' ? '✓' : i.status === 'in_progress' ? '○' : '·';
+        const cls = i.status === 'completed' ? 'done' : i.status === 'in_progress' ? 'active' : '';
+        return `<span class="todo-item ${cls}">${icon} ${escapeHtml(i.content || i.activeForm || '')}</span>`;
+      });
+      el.innerHTML = `
+        <div class="chat-role">📋 任务 (${done}/${total})</div>
+        <div class="chat-body todo-body">${items.join('\n')}</div>`;
+      break;
+    }
+    default: {
+      // Unknown/fallback: show as system message
+      el.className = 'chat-msg chat-system';
+      el.textContent = JSON.stringify(evt);
+      break;
+    }
+  }
+
+  container.appendChild(el);
+}
+
 // Click file paths in assistant messages or tool blocks to open them in code tab
 $('#chat-log').addEventListener('click', (e) => {
   if (!state.current) return;

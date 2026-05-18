@@ -37,6 +37,7 @@
       </div>
     </div>
     <button id="btn-settings" class="icon-btn" aria-label="设置" title="设置">⚙️</button>
+    <button id="btn-deepseek" class="icon-btn" aria-label="DeepSeek 余额" title="DeepSeek 余额">💰</button>
   </header>
 
   <aside id="sidebar" class="pane">
@@ -135,8 +136,11 @@
           <div id="code-head" class="pane-head">
             <span id="code-path">未选择文件</span>
             <span id="code-meta" class="muted"></span>
+            <button id="btn-diff-cached" class="btn btn-sm" style="display:none" title="切换暂存区/工作区 diff">📦</button>
+            <button id="md-toggle-btn" class="btn btn-sm" style="display:none">预览</button>
           </div>
           <pre id="code-view"><code id="code-block" class="hljs"></code></pre>
+          <div id="md-view" class="code-md-view markdown-body" style="display:none"></div>
           <div id="code-empty" class="code-empty">
             <img src="/favicon.ico" alt="VibeDeck" width="96" height="96">
             <p>点击左侧文件树或 Git 变更查看代码</p>
@@ -211,6 +215,42 @@
           <button class="font-btn" data-target="code" data-delta="1">+</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- DeepSeek balance panel -->
+  <div id="deepseek-panel" class="settings-panel" hidden>
+    <div class="settings-head">
+      <span>DeepSeek 余额</span>
+      <button id="btn-deepseek-close" class="icon-btn-sm" title="关闭">×</button>
+    </div>
+    <div class="settings-body" id="deepseek-body">
+      <!-- Paste section (shown when no auth) -->
+      <div id="deepseek-login-section">
+        <p style="font-size:12px;color:var(--fg-muted);margin:0 0 8px;">
+          打开 <a href="https://platform.deepseek.com/usage" target="_blank" style="color:var(--accent);">DeepSeek 平台</a>，F12 → Network → 找到 <b>get_user_summary</b> → 右键 → Copy → Copy request headers，粘贴到下方:
+        </p>
+        <textarea id="deepseek-cookie-input" placeholder="粘贴原始请求头，如：&#10;cookie: smidV2=...; ...&#10;authorization: Bearer n8Yc...&#10;x-app-version: 1.0.0"></textarea>
+        <div style="display:flex;gap:6px;margin-top:6px;">
+          <button id="btn-deepseek-save-cookies" class="icon-btn-sm primary-icon" style="flex:1;">保存并获取余额</button>
+        </div>
+      </div>
+      <!-- Balance display (shown when authenticated) -->
+      <div id="deepseek-balance-section" hidden>
+        <div id="deepseek-balance-loading" style="text-align:center;padding:12px;color:var(--fg-muted);font-size:12px;">
+          加载中...
+        </div>
+        <div id="deepseek-balance-content" hidden>
+          <div id="deepseek-balance-grid"></div>
+          <div style="display:flex;gap:6px;margin-top:10px;justify-content:space-between;align-items:center;">
+            <span id="deepseek-balance-updated" style="font-size:10px;color:var(--fg-muted);"></span>
+            <button id="btn-deepseek-refresh" class="icon-btn-sm" style="font-size:11px;">刷新</button>
+          </div>
+        </div>
+        <div id="deepseek-balance-error" hidden style="color:var(--danger);font-size:12px;padding:8px 0;"></div>
+      </div>
+      <hr style="border:none;border-top:1px solid var(--border);margin:8px 0;">
+      <button id="btn-deepseek-clear" class="icon-btn-sm" style="width:100%;font-size:11px;color:var(--fg-muted);">清除已保存的认证信息</button>
     </div>
   </div>
 

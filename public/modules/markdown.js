@@ -38,7 +38,7 @@ export function renderMarkdown(text) {
           } catch {}
         });
       }
-      return tmp.innerHTML;
+      return tmp.innerHTML.trimEnd();
     } catch { return escapeHtml(text).replace(/\n/g, '<br>'); }
   }
   return escapeHtml(text).replace(/\n/g, '<br>');

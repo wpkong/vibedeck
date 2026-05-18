@@ -11,6 +11,25 @@ import './modules/markdown.js';
 import './modules/chats.js';
 import './modules/persistence.js';
 import './modules/plans.js';
+import './modules/deepseek.js';
+
+// Prevent viewport scroll on mobile (iOS Safari ignores overflow:hidden on body).
+// Only prevent default when the touch target is NOT inside a scrollable container
+// that has room to scroll. This allows chat-log, file-tree, code-view etc. to
+// scroll normally while locking the viewport chrome.
+document.addEventListener('touchmove', function (e) {
+  let el = e.target;
+  while (el && el !== document.documentElement) {
+    const s = window.getComputedStyle(el);
+    const oy = s.overflowY;
+    if (oy === 'auto' || oy === 'scroll') {
+      // Let the scrollable element handle the event natively.
+      return;
+    }
+    el = el.parentElement;
+  }
+  e.preventDefault();
+}, { passive: false });
 
 // ----------------- boot -----------------
 setActive('chat');

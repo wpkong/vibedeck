@@ -4,6 +4,8 @@ import {
 } from './core.js';
 import { setActive } from './ui.js';
 import { persistFileState } from './persistence.js';
+import { renderMarkdown } from './markdown.js';
+import { openPlan, togglePlansPanel } from './plans.js';
 
 // ----------------- file tree -----------------
 export async function loadTree(rel) {
@@ -304,6 +306,13 @@ export async function openFile(rel) {
   // before hitting the REST API; bail out for paths outside the project so the
   // user sees a clear error tab instead of a confusing 404.
   if (isAbsolutePath(rel) && !isInsideCurrentProject(rel)) {
+    // Detect plan files (~/.claude/plans/*.md) and open them via the plans panel
+    const planMatch = rel.match(/(?:^|\/)\.claude\/plans\/([^/]+\.md)$/);
+    if (planMatch) {
+      togglePlansPanel(true);
+      openPlan(planMatch[1]);
+      return;
+    }
     const key = fileKey(original);
     const entry = {
       key,
@@ -587,6 +596,12 @@ export function renderActiveFile() {
     block._renderCache = null;
     viewEl.style.display = 'none';
     emptyEl.style.display = 'flex';
+    const mdView = $('#md-view');
+    const toggleBtn = $('#md-toggle-btn');
+    const diffCachedBtn = $('#btn-diff-cached');
+    if (mdView) mdView.style.display = 'none';
+    if (toggleBtn) toggleBtn.style.display = 'none';
+    if (diffCachedBtn) diffCachedBtn.style.display = 'none';
     return;
   }
   viewEl.style.display = '';
@@ -596,35 +611,169 @@ export function renderActiveFile() {
 
   // Cache to skip re-rendering identical content.
   const cache = block._renderCache;
-  const cacheKey = { key: f.key, kind: f.kind, loading: !!f.loading, error: f.error || null, cached: !!f.cached, binary: !!f.binary, ext: f.ext || null, content: f.content || null, size: f.size || null, mime: f.mime || null };
-  if (cache && cache.key === cacheKey.key && cache.kind === cacheKey.kind && cache.loading === cacheKey.loading && cache.error === cacheKey.error && cache.cached === cacheKey.cached && cache.binary === cacheKey.binary && cache.ext === cacheKey.ext && cache.content === cacheKey.content && cache.size === cacheKey.size && cache.mime === cacheKey.mime) {
+  const cacheKey = { key: f.key, kind: f.kind, loading: !!f.loading, error: f.error || null, cached: !!f.cached, binary: !!f.binary, ext: f.ext || null, content: f.content || null, size: f.size || null, mime: f.mime || null, sourceView: !!f.sourceView };
+  if (cache && cache.key === cacheKey.key && cache.kind === cacheKey.kind && cache.loading === cacheKey.loading && cache.error === cacheKey.error && cache.cached === cacheKey.cached && cache.binary === cacheKey.binary && cache.ext === cacheKey.ext && cache.content === cacheKey.content && cache.size === cacheKey.size && cache.mime === cacheKey.mime && cache.sourceView === cacheKey.sourceView) {
     return; // identical — skip
   }
   block._renderCache = cacheKey;
 
   $('#code-path').textContent = f.path + (f.kind === 'diff' ? '  (diff)' : '');
+  const mdView = $('#md-view');
+  const toggleBtn = $('#md-toggle-btn');
   if (f.loading) {
     $('#code-meta').textContent = '加载中…';
     setBlockPlain(block, '');
+    if (mdView) mdView.style.display = 'none';
+    if (toggleBtn) toggleBtn.style.display = 'none';
+    const diffCachedBtn = $('#btn-diff-cached');
+    if (diffCachedBtn) diffCachedBtn.style.display = 'none';
     return;
   }
   if (f.error) {
     $('#code-meta').textContent = '';
     setBlockPlain(block, `打开失败: ${f.error}`);
+    if (mdView) mdView.style.display = 'none';
+    if (toggleBtn) toggleBtn.style.display = 'none';
+    const diffCachedBtn = $('#btn-diff-cached');
+    if (diffCachedBtn) diffCachedBtn.style.display = 'none';
     return;
   }
   if (f.kind === 'diff') {
     $('#code-meta').textContent = f.cached ? 'staged diff' : 'working tree diff';
+    if (mdView) mdView.style.display = 'none';
+    if (toggleBtn) toggleBtn.style.display = 'none';
+    updateDiffCachedToggle(f);
     renderDiffInto(block, f.content || '— 没有 diff —', extOf(f.path));
     return;
   }
   if (f.binary) {
     $('#code-meta').textContent = `二进制文件 (${formatBytes(f.size)})`;
+    if (mdView) mdView.style.display = 'none';
+    if (toggleBtn) toggleBtn.style.display = 'none';
+    const diffCachedBtn = $('#btn-diff-cached');
+    if (diffCachedBtn) diffCachedBtn.style.display = 'none';
     setBlockPlain(block, '— 二进制文件不显示内容 —');
     return;
   }
   $('#code-meta').textContent = `${f.ext || f.mime} · ${formatBytes(f.size)}`;
-  applyHighlight(block, f.content, f.ext);
+
+  // Hide diff toggle for non-diff files.
+  const diffCachedBtn2 = $('#btn-diff-cached');
+  if (diffCachedBtn2) diffCachedBtn2.style.display = 'none';
+
+  // Restore default code view when switching to a non-markdown file.
+  if (!isMarkdownFile(f.path)) {
+    if (mdView) mdView.style.display = 'none';
+    viewEl.style.display = '';
+    if (toggleBtn) toggleBtn.style.display = 'none';
+  }
+
+  if (isMarkdownFile(f.path)) {
+    renderMarkdownFile(block, f);
+  } else {
+    applyHighlight(block, f.content, f.ext);
+  }
+}
+
+// ---- markdown file rendering ----
+
+// Whether a file path points to a Markdown document.
+function isMarkdownFile(p) {
+  const ext = extOf(p);
+  return ext === 'md' || ext === 'markdown' || ext === 'mdown' || ext === 'mkd' || ext === 'mkdn';
+}
+
+// Render a markdown file in either preview (rendered HTML) or source (highlighted code) mode.
+function renderMarkdownFile(block, f) {
+  const mdView = $('#md-view');
+  const codeView = $('#code-view');
+  const showSource = f.sourceView === true;
+
+  if (showSource) {
+    // Clear applyHighlight's internal cache so it re-renders when toggling back to source.
+    block._lastCode = null;
+    block._lastLang = null;
+    if (mdView) mdView.style.display = 'none';
+    if (codeView) codeView.style.display = '';
+    applyHighlight(block, f.content, f.ext);
+  } else {
+    // Preview mode: render markdown to HTML.
+    if (codeView) codeView.style.display = 'none';
+    if (mdView) {
+      mdView.style.display = '';
+      mdView.innerHTML = renderMarkdown(f.content);
+    }
+  }
+
+  updateMdToggleBtn(f);
+}
+
+// Show / hide / update the "源码"/"预览" toggle button inside #code-head.
+function updateMdToggleBtn(f) {
+  let btn = $('#md-toggle-btn');
+  if (!isMarkdownFile(f.path)) {
+    if (btn) btn.style.display = 'none';
+    return;
+  }
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.id = 'md-toggle-btn';
+    btn.className = 'md-toggle-btn';
+    const head = $('#code-head');
+    if (head) head.appendChild(btn);
+  }
+  btn.onclick = () => {
+    f.sourceView = !f.sourceView;
+    renderActiveFile();
+  };
+  btn.style.display = '';
+  btn.textContent = f.sourceView ? '预览' : '源码';
+}
+
+// Show / hide / update the staged ↔ working tree toggle for diff views.
+function updateDiffCachedToggle(f) {
+  const btn = $('#btn-diff-cached');
+  if (!btn) return;
+  if (f.kind !== 'diff') {
+    btn.style.display = 'none';
+    return;
+  }
+  btn.style.display = '';
+  btn.textContent = f.cached ? '📦 暂存区' : '📦 工作区';
+  btn.title = f.cached ? '切换到工作区 diff' : '切换到暂存区 diff';
+  btn.onclick = async () => {
+    const idx = state.openFiles.indexOf(f);
+    if (idx === -1) return;
+    const newCached = !f.cached;
+    const repoTag = f.repo ? `${f.repo}:` : '';
+    const oldKey = f.key;
+    const newKey = `diff:${repoTag}${f.path}${newCached ? ':cached' : ''}`;
+    // Update in-place: flip cached flag and re-fetch
+    f.cached = newCached;
+    f.key = newKey;
+    f.loading = true;
+    if (state.activeKey === oldKey) state.activeKey = newKey;
+    renderTabs(); renderActiveFile();
+    try {
+      const params = new URLSearchParams();
+      params.set('path', f.path);
+      if (newCached) params.set('cached', '1');
+      if (f.repo) params.set('repo', f.repo);
+      const url = `/api/projects/${state.current}/git/diff?${params.toString()}`;
+      const r = await api(url);
+      const cur = state.openFiles.find((x) => x.key === newKey);
+      if (!cur) return;
+      cur.content = r.diff || '— 没有 diff —';
+      cur.loading = false;
+      if (state.activeKey === newKey) renderActiveFile();
+    } catch (e) {
+      const cur = state.openFiles.find((x) => x.key === newKey);
+      if (!cur) return;
+      cur.error = e.message;
+      cur.loading = false;
+      if (state.activeKey === newKey) renderActiveFile();
+    }
+  };
 }
 
 // Highlight a code block by setting innerHTML to the colourised output. Avoids

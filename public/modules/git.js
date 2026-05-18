@@ -97,7 +97,10 @@ function renderRepoStatusList(repos) {
       li.addEventListener('click', () => {
         $$('#git-status-list li.selected').forEach((x) => x.classList.remove('selected'));
         li.classList.add('selected');
-        openDiff(e.path, { cached: false, repo: repo.path || '' });
+        // If the change is ONLY in staging (index has status, worktree is clean),
+        // default to cached (staged) diff. Otherwise show working tree diff.
+        const stagedOnly = e.index !== ' ' && e.index !== '?' && e.worktree === ' ';
+        openDiff(e.path, { cached: stagedOnly, repo: repo.path || '' });
         setActive('code');
       });
       list.appendChild(li);

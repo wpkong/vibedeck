@@ -9,6 +9,8 @@ import git from './routes/git.js';
 import history from './routes/history.js';
 import filesystem from './routes/filesystem.js';
 import plans, { taskPlansRouter } from './routes/plans.js';
+import deepseek from './routes/deepseek.js';
+import agentOutput from './routes/agent-output.js';
 import { projectsRouter as tasksOnProjects, byIdRouter as tasksById } from './routes/tasks.js';
 import { attachChatWS } from './routes/chat.js';
 import { loadConfig, getProject } from './config.js';
@@ -49,6 +51,8 @@ export function createApp() {
   app.use('/api/tasks', taskPlansRouter);
   app.use('/api/fs', filesystem);
   app.use('/api/plans', plans);
+  app.use('/api/deepseek', deepseek);
+  app.use('/api', agentOutput);
 
   app.use(express.static(PUBLIC_DIR, { index: 'index.html', extensions: ['html'] }));
 

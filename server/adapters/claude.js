@@ -27,8 +27,9 @@ export class ClaudeAdapter extends AIAdapter {
     this.abortController = null;
     // Pending tool approvals: toolUseId -> { resolve, toolName, input, resolved }
     this.pendingApprovals = new Map();
-    // Track tool names by toolUseId so we can disambiguate tool_result events
+    // Track tool names and inputs by toolUseId so we can disambiguate tool_result events
     this._toolNameByUseId = new Map();
+    this._toolInputByUseId = new Map();
     // 'acceptEdits' | 'plan' | 'bypassPermissions' | 'default' | 'auto' | 'dontAsk'
     this.permissionMode = opts?.permissionMode || 'default';
     this.allowedTools = opts?.allowedTools || null;
@@ -91,7 +92,7 @@ export class ClaudeAdapter extends AIAdapter {
         throw err;
       }
     } finally {
-      // Clean up any leftover pending approvals
+      // Clean up any leftover pending approvals and tool metadata
       for (const [id, pending] of this.pendingApprovals) {
         if (!pending.resolved) {
           pending.resolved = true;
@@ -99,6 +100,8 @@ export class ClaudeAdapter extends AIAdapter {
         }
       }
       this.pendingApprovals.clear();
+      this._toolNameByUseId.clear();
+      this._toolInputByUseId.clear();
     }
 
     try { this.onEvent?.({ type: 'done', sessionId: lastSessionId }); } catch {}
@@ -171,6 +174,8 @@ export class ClaudeAdapter extends AIAdapter {
       }
     }
     this.pendingApprovals.clear();
+    this._toolNameByUseId.clear();
+    this._toolInputByUseId.clear();
   }
 
   /** Convert SDK message to the wire format used by the frontend. */
@@ -242,15 +247,39 @@ export class ClaudeAdapter extends AIAdapter {
         for (const b of blocks) {
           if (b.type === 'tool_result') {
             const toolName = this._toolNameByUseId.get(b.tool_use_id);
+            const toolInput = this._toolInputByUseId.get(b.tool_use_id);
+            const outputStr = extractTextFromContent(b.content);
+
+            // Agent tool: emit a custom agent event with parsed metadata.
+            if (toolName === 'Agent' && toolInput) {
+              const agentIdMatch = outputStr.match(/agentId:\s*(\S+)/);
+              const outputFileMatch = outputStr.match(/output_file:\s*(.+)/);
+              const agentEvent = {
+                type: 'agent',
+                toolUseId: b.tool_use_id,
+                agentId: agentIdMatch?.[1] || null,
+                outputFile: outputFileMatch?.[1]?.trim() || null,
+                description: toolInput.description || '',
+                prompt: toolInput.prompt || '',
+                subagentType: toolInput.subagent_type || '',
+                output: outputStr,
+              };
+              try {
+                this.onEvent?.(agentEvent);
+              } catch {}
+              this._toolNameByUseId.delete(b.tool_use_id);
+              this._toolInputByUseId.delete(b.tool_use_id);
+              continue;
+            }
+
             const result = {
               type: 'tool_result',
               toolUseId: b.tool_use_id,
-              output: extractTextFromContent(b.content),
+              output: outputStr,
               isError: Boolean(b.is_error),
             };
             // Detect ExitPlanMode completion — extract plan filename from output
             if (toolName === 'ExitPlanMode') {
-              const outputStr = String(result.output);
               const planMatch = outputStr.match(/\.claude\/plans\/([^\s)\]]+\.md)/);
               if (planMatch) {
                 try {
@@ -264,6 +293,7 @@ export class ClaudeAdapter extends AIAdapter {
               }
             }
             this._toolNameByUseId.delete(b.tool_use_id);
+            this._toolInputByUseId.delete(b.tool_use_id);
             toolResults.push(result);
           }
         }
@@ -281,12 +311,16 @@ export class ClaudeAdapter extends AIAdapter {
             events.push({ type: 'thinking', text: b.thinking });
           } else if (b.type === 'tool_use') {
             this._toolNameByUseId.set(b.id, b.name);
+            this._toolInputByUseId.set(b.id, b.input);
             if (b.name === 'EnterPlanMode') {
               events.push({
                 type: 'plan_mode_enter',
                 id: b.id,
                 input: b.input,
               });
+            } else if (b.name === 'Agent') {
+              // Agent tool_use is handled together with its tool_result
+              // — emit nothing here; the agent event will come from the result.
             } else {
               events.push({
                 type: 'tool_use',

@@ -7,7 +7,7 @@ import {
   addUser, addAssistant, addSystem, addTurnEnd, addError, addTodoList,
   addAskUserQuestion, addPermissionRequest, addPermissionDenied, addEditFile,
   addPlanPreview, addPlanModeEnter, addPlanSaved, addChatEndDivider,
-  upsertToolBlock, addToolUse, addToolResult, scrollChatToBottom,
+  upsertToolBlock, addToolUse, addToolResult, addAgentBlock, scrollChatToBottom,
   currentChatContainer, renderQueuePanel,
 } from './chat.js';
 import { renderMarkdown, stripIdeTags, looksLikeFilePath } from './markdown.js';
@@ -183,6 +183,12 @@ export function setActiveChat(id) {
   const oldS = activeChat();
   if (oldS && oldS.chatRoot) {
     oldS.chatRoot.style.display = 'none';
+  } else if (!oldS) {
+    // Transitioning from session-list (no active chat): hide all chat roots
+    // so old content doesn't bleed through when the new chat is shown.
+    for (const entry of state.chats.values()) {
+      if (entry.chatRoot) entry.chatRoot.style.display = 'none';
+    }
   }
   state.activeChatId = id;
   const newS = activeChat();
@@ -396,6 +402,7 @@ export function renderEventToLog(evt, opts) {
     case 'plan_mode_enter': addPlanModeEnter(evt, opts); break;
     case 'plan_saved': addPlanSaved(evt, opts); break;
     case 'edit_file': addEditFile(evt.filename, evt.snippet, evt.diff); break;
+    case 'agent': addAgentBlock(evt); break;
     case 'todo_list': addTodoList(evt.items); break;
     case 'error': addError(evt.text); break;
     case 'session_end_divider': addChatEndDivider(evt.taskId, opts); break;
@@ -797,6 +804,11 @@ export function handleWSMessage(msg, sessionRef) {
     case 'tool_use':
       if (s) s.events.push({ type: 'tool_use', id: msg.id, name: msg.name, input: msg.input });
       if (isActive) addToolUse(msg);
+      break;
+    case 'agent':
+      if (s) s.events.push({ type: 'agent', ...msg });
+      if (isActive) addAgentBlock(msg);
+      else bumpUnread(chatId);
       break;
     case 'tool_result':
       if (s) s.events.push({ type: 'tool_result', toolUseId: msg.toolUseId, output: msg.output, isError: msg.isError });
