@@ -37,7 +37,7 @@
       </div>
     </div>
     <button id="btn-settings" class="icon-btn" aria-label="设置" title="设置">⚙️</button>
-    <button id="btn-deepseek" class="icon-btn" aria-label="DeepSeek 余额" title="DeepSeek 余额">💰</button>
+    <button id="btn-balance" class="icon-btn" aria-label="API 余额" title="API 余额">💰</button>
   </header>
 
   <aside id="sidebar" class="pane">
@@ -146,6 +146,7 @@
             <p>点击左侧文件树或 Git 变更查看代码</p>
           </div>
         </section>
+
       </div>
     </section>
   </main>
@@ -191,6 +192,16 @@
         </div>
       </div>
       <div class="setting-row">
+        <label>样式</label>
+        <div class="setting-control">
+          <select id="setting-style-select"></select>
+        </div>
+      </div>
+      <div class="setting-row style-actions">
+        <button id="btn-style-save" class="sm-btn">保存当前样式</button>
+        <button id="btn-style-delete" class="sm-btn danger-btn" disabled>删除</button>
+      </div>
+      <div class="setting-row">
         <label>默认展开思考</label>
         <div class="setting-control">
           <label class="toggle-switch">
@@ -218,39 +229,66 @@
     </div>
   </div>
 
-  <!-- DeepSeek balance panel -->
-  <div id="deepseek-panel" class="settings-panel" hidden>
+  <!-- Combined API balance panel (DeepSeek + Kimi) -->
+  <div id="balance-panel" class="settings-panel" hidden>
     <div class="settings-head">
-      <span>DeepSeek 余额</span>
-      <button id="btn-deepseek-close" class="icon-btn-sm" title="关闭">×</button>
+      <span>API 余额</span>
+      <button id="btn-balance-close" class="icon-btn-sm" title="关闭">×</button>
     </div>
-    <div class="settings-body" id="deepseek-body">
-      <!-- Paste section (shown when no auth) -->
-      <div id="deepseek-login-section">
-        <p style="font-size:12px;color:var(--fg-muted);margin:0 0 8px;">
-          打开 <a href="https://platform.deepseek.com/usage" target="_blank" style="color:var(--accent);">DeepSeek 平台</a>，F12 → Network → 找到 <b>get_user_summary</b> → 右键 → Copy → Copy request headers，粘贴到下方:
-        </p>
-        <textarea id="deepseek-cookie-input" placeholder="粘贴原始请求头，如：&#10;cookie: smidV2=...; ...&#10;authorization: Bearer n8Yc...&#10;x-app-version: 1.0.0"></textarea>
-        <div style="display:flex;gap:6px;margin-top:6px;">
-          <button id="btn-deepseek-save-cookies" class="icon-btn-sm primary-icon" style="flex:1;">保存并获取余额</button>
+    <div class="settings-body" id="balance-body">
+      <!-- DeepSeek -->
+      <div class="balance-provider">
+        <div class="balance-provider-head">
+          <span class="balance-provider-title">DeepSeek</span>
+          <span id="ds-status-dot" class="balance-status-dot" title="未认证"></span>
         </div>
-      </div>
-      <!-- Balance display (shown when authenticated) -->
-      <div id="deepseek-balance-section" hidden>
-        <div id="deepseek-balance-loading" style="text-align:center;padding:12px;color:var(--fg-muted);font-size:12px;">
-          加载中...
+        <div id="ds-login-section">
+          <p class="balance-hint">
+            打开 <a href="https://platform.deepseek.com/usage" target="_blank">DeepSeek 平台</a>，F12 → Network → 找到 <b>get_user_summary</b> → 右键 → Copy → Copy request headers，粘贴到下方:
+          </p>
+          <textarea id="ds-cookie-input" class="balance-cookie-input" placeholder="粘贴原始请求头，如：&#10;cookie: smidV2=...; ...&#10;authorization: Bearer n8Yc...&#10;x-app-version: 1.0.0"></textarea>
+          <button id="btn-ds-save" class="balance-save-btn">保存并获取余额</button>
         </div>
-        <div id="deepseek-balance-content" hidden>
-          <div id="deepseek-balance-grid"></div>
-          <div style="display:flex;gap:6px;margin-top:10px;justify-content:space-between;align-items:center;">
-            <span id="deepseek-balance-updated" style="font-size:10px;color:var(--fg-muted);"></span>
-            <button id="btn-deepseek-refresh" class="icon-btn-sm" style="font-size:11px;">刷新</button>
+        <div id="ds-balance-section" hidden>
+          <div id="ds-balance-loading" class="balance-loading">加载中...</div>
+          <div id="ds-balance-content" hidden>
+            <div id="ds-balance-grid" class="balance-grid"></div>
+            <div class="balance-footer">
+              <span id="ds-balance-updated" class="balance-updated"></span>
+              <button id="btn-ds-refresh" class="balance-refresh-btn">刷新</button>
+            </div>
           </div>
+          <div id="ds-balance-error" hidden class="balance-error"></div>
         </div>
-        <div id="deepseek-balance-error" hidden style="color:var(--danger);font-size:12px;padding:8px 0;"></div>
+        <button id="btn-ds-clear" class="balance-clear-btn">清除认证</button>
       </div>
-      <hr style="border:none;border-top:1px solid var(--border);margin:8px 0;">
-      <button id="btn-deepseek-clear" class="icon-btn-sm" style="width:100%;font-size:11px;color:var(--fg-muted);">清除已保存的认证信息</button>
+      <hr class="balance-divider">
+      <!-- Kimi -->
+      <div class="balance-provider">
+        <div class="balance-provider-head">
+          <span class="balance-provider-title">Kimi</span>
+          <span id="kimi-status-dot" class="balance-status-dot" title="未认证"></span>
+        </div>
+        <div id="kimi-login-section">
+          <p class="balance-hint">
+            打开 <a href="https://www.kimi.com/code/console" target="_blank">Kimi 控制台</a>，F12 → Network → 找到 <b>GetUsages</b> → 右键 → Copy → Copy request headers，粘贴到下方:
+          </p>
+          <textarea id="kimi-cookie-input" class="balance-cookie-input" placeholder="粘贴原始请求头，如：&#10;cookie: kimi-auth=...; ...&#10;authorization: Bearer eyJ...&#10;x-msh-platform: web"></textarea>
+          <button id="btn-kimi-save" class="balance-save-btn">保存并获取余额</button>
+        </div>
+        <div id="kimi-balance-section" hidden>
+          <div id="kimi-balance-loading" class="balance-loading">加载中...</div>
+          <div id="kimi-balance-content" hidden>
+            <div id="kimi-balance-grid" class="balance-grid"></div>
+            <div class="balance-footer">
+              <span id="kimi-balance-updated" class="balance-updated"></span>
+              <button id="btn-kimi-refresh" class="balance-refresh-btn">刷新</button>
+            </div>
+          </div>
+          <div id="kimi-balance-error" hidden class="balance-error"></div>
+        </div>
+        <button id="btn-kimi-clear" class="balance-clear-btn">清除认证</button>
+      </div>
     </div>
   </div>
 

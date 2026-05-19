@@ -34,6 +34,8 @@
   --sidebar-w: 280px;
   --chat-font-size: 14px;
   --code-font-size: 12px;
+  --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --code-font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
 
 /* light theme */
@@ -117,16 +119,14 @@ body.light .hljs-addition { color: #1a7f37; background-color: #dafbe1; }
 body.light .hljs-deletion { color: #cf222e; background-color: #ffebe9; }
 
 html {
-  position: fixed;
   height: 100%;
-  width: 100%;
   overflow: hidden;
 }
 body {
   margin: 0; padding: 0;
   position: fixed;
   inset: 0;
-  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font: 14px/1.5 var(--font-family);
   background: var(--bg);
   color: var(--fg);
   overflow: hidden;
@@ -227,6 +227,9 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
   box-shadow: var(--shadow);
   z-index: 100;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - var(--header-h) - var(--safe-top) - 16px);
 }
 .settings-panel[hidden] { display: none !important; }
 .settings-head {
@@ -237,12 +240,16 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
   border-bottom: 1px solid var(--border);
   font-size: 13px;
   font-weight: 600;
+  flex-shrink: 0;
 }
 .settings-body {
   padding: 10px 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 .setting-row {
   display: flex;
@@ -322,6 +329,42 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
   border-color: var(--accent);
   box-shadow: 0 0 6px var(--accent-glow);
 }
+
+/* style selector & action buttons */
+#setting-style-select {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-3);
+  color: var(--fg);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+  appearance: auto;
+}
+#setting-style-select:focus { border-color: var(--accent); }
+.style-actions {
+  justify-content: flex-start !important;
+  gap: 6px !important;
+}
+.sm-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-3);
+  color: var(--fg);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+.sm-btn:hover { background: var(--bg-elevated); border-color: var(--accent); }
+.sm-btn:active { background: var(--bg); transform: scale(0.97); }
+.sm-btn:disabled { opacity: 0.4; cursor: default; }
+.sm-btn:disabled:hover { background: var(--bg-3); border-color: var(--border); }
+.danger-btn { color: var(--danger); }
+.danger-btn:enabled:hover { border-color: var(--danger); background: var(--bg-elevated); }
 
 /* toggle switch (settings panel) */
 .toggle-switch {
@@ -496,7 +539,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .plans-render li, .code-md-view li { margin: 4px 0; }
 .plans-render p, .code-md-view p { margin: 8px 0; }
 .plans-render code, .code-md-view code {
-  font-family: var(--mono, 'SF Mono', 'Cascadia Code', monospace);
+  font-family: var(--code-font-family);
   font-size: 0.9em;
   background: var(--bg-3);
   padding: 2px 6px;
@@ -664,7 +707,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 }
 .pane-head .icon-btn { width: 28px; height: 28px; font-size: 14px; }
 
-#content { flex: 1 1 auto; min-width: 0; }
+#content { flex: 1 1 auto; min-width: 0; overflow: hidden; }
 
 /* -------- sidebar (mobile = drawer, desktop = pinned) -------- */
 #sidebar {
@@ -843,6 +886,7 @@ body[data-drawer="open"] #sidebar { transform: translateX(0); }
 .tab-panels {
   flex: 1 1 auto; min-height: 0; min-width: 0;
   position: relative; display: flex;
+  overflow: hidden;
 }
 .panel {
   display: none; flex: 1 1 auto; min-height: 0; min-width: 0;
@@ -951,7 +995,7 @@ body[data-drawer="open"] #sidebar { transform: translateX(0); }
 }
 .tab-unread-badge[hidden] { display: none !important; }
 
-.chat-active { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.chat-active { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
 .chat-active[hidden] { display: none !important; }
 
 /* pinned context bar */
@@ -1198,6 +1242,14 @@ body[data-drawer="open"] #sidebar { transform: translateX(0); }
 }
 .chat-assistant .chat-body a:hover {
   text-decoration: underline;
+}
+/* Proxy link — subtle dashed underline to distinguish proxied links */
+.chat-assistant .chat-body a[href^="/p/"],
+.chat-assistant .chat-body a[href^="/?url="],
+.chat-assistant .chat-body a[href^="/proxy?url="] {
+  text-decoration-style: dashed;
+  text-decoration-line: underline;
+  text-decoration-color: var(--muted, #8b949e);
 }
 .chat-assistant .chat-body img {
   max-width: 100%;
@@ -1577,7 +1629,7 @@ body[data-drawer="open"] #sidebar { transform: translateX(0); }
   opacity: 0.5;
 }
 .chat-end-divider .chat-end-id {
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--code-font-family);
   font-size: 10px;
   color: var(--fg-muted);
   opacity: 0.5;
@@ -1593,7 +1645,7 @@ body[data-drawer="open"] #sidebar { transform: translateX(0); }
   border-radius: 10px;
   background: var(--bg);
   overflow: hidden;
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--code-font-family);
   font-size: var(--code-font-size);
   line-height: 1.5;
   box-shadow: 0 1px 4px rgba(0,0,0,0.15);
@@ -1670,7 +1722,7 @@ body.light .edit-line.add .edit-line-code { color: var(--ok); }
   padding: 12px;
   white-space: pre-wrap;
   word-break: break-word;
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--code-font-family);
   font-size: var(--code-font-size);
   line-height: 1.5;
 }
@@ -2593,92 +2645,215 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(2px); }
 }
 .empty-state .hint { font-size: 14px; margin-top: 8px; }
 
-/* -------- deepseek balance panel -------- */
-#deepseek-panel {
+/* -------- combined API balance panel (DeepSeek + Kimi) -------- */
+#balance-panel {
   left: 8px; right: 8px;
   width: auto;
   max-width: 360px;
   margin: 0 auto;
 }
-#deepseek-body {
+#balance-body {
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
 }
-#deepseek-cookie-input {
+/* provider section */
+.balance-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.balance-provider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.balance-provider-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.balance-status-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--fg-muted);
+  flex-shrink: 0;
+}
+.balance-status-dot.authed {
+  background: var(--ok);
+  box-shadow: 0 0 6px var(--ok);
+}
+.balance-hint {
+  font-size: 11px;
+  color: var(--fg-muted);
+  margin: 0;
+  line-height: 1.5;
+}
+.balance-hint a { color: var(--accent); }
+.balance-cookie-input {
   width: 100%;
-  height: 120px;
+  height: 90px;
   resize: vertical;
   padding: 6px 8px;
   font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--code-font-family);
   background: var(--bg-3);
   color: var(--fg);
   border: 1px solid var(--border);
   border-radius: 8px;
 }
-#deepseek-balance-grid {
+.balance-save-btn {
+  display: block;
+  width: 100%;
+  padding: 6px 0;
+  font-size: 12px;
+  font-family: inherit;
+  font-weight: 500;
+  color: #fff;
+  background: var(--accent);
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.balance-save-btn:hover { opacity: 0.85; }
+
+.balance-loading {
+  text-align: center;
+  padding: 8px;
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+/* balance grid (shared by both providers) */
+.balance-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 5px;
 }
-#deepseek-balance-grid .balance-item {
+.balance-grid .balance-item {
   display: flex;
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  padding: 6px 10px;
+  padding: 5px 8px;
   background: var(--bg-3);
-  border-radius: 8px;
+  border-radius: 7px;
 }
-#deepseek-balance-grid .balance-label {
+.balance-grid .balance-label {
   color: var(--fg-muted);
-  font-size: 11px;
+  font-size: 10px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#deepseek-balance-grid .balance-value {
-  font-size: 14px;
+.balance-grid .balance-value {
+  font-size: 13px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--fg);
   white-space: nowrap;
   flex-shrink: 0;
 }
-#deepseek-balance-grid .balance-item.primary {
+.balance-grid .balance-item.primary {
   grid-column: 1 / -1;
   background: linear-gradient(135deg, var(--accent-2), var(--accent));
-  padding: 8px 12px;
+  padding: 7px 10px;
 }
-#deepseek-balance-grid .balance-item.primary .balance-label {
+.balance-grid .balance-item.primary .balance-label {
   color: rgba(255,255,255,0.8);
-  font-size: 12px;
+  font-size: 11px;
 }
-#deepseek-balance-grid .balance-item.primary .balance-value {
+.balance-grid .balance-item.primary .balance-value {
   color: #fff;
-  font-size: 20px;
+  font-size: 18px;
+}
+/* Kimi uses a purple gradient to distinguish */
+.balance-grid .balance-item.primary.kimi-primary {
+  background: linear-gradient(135deg, #6c5ce7, #a29bfe);
+}
+
+.balance-footer {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+  justify-content: space-between;
+  align-items: center;
+}
+.balance-updated {
+  font-size: 10px;
+  color: var(--fg-muted);
+}
+.balance-refresh-btn {
+  font-size: 11px;
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--fg);
+  cursor: pointer;
+  font-family: inherit;
+}
+.balance-refresh-btn:hover { border-color: var(--accent); }
+
+.balance-error {
+  color: var(--danger);
+  font-size: 11px;
+  padding: 4px 0;
+}
+.balance-clear-btn {
+  display: block;
+  width: 100%;
+  padding: 4px 0;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--fg-muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: center;
+}
+.balance-clear-btn:hover { color: var(--danger); }
+
+.balance-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 6px 0;
 }
 
 /* mobile: single column only on very narrow screens */
 @media (max-width: 340px) {
-  #deepseek-balance-grid {
-    grid-template-columns: 1fr;
-  }
-  #deepseek-balance-grid .balance-item.primary {
-    grid-column: 1;
-  }
+  .balance-grid { grid-template-columns: 1fr; }
+  .balance-grid .balance-item.primary { grid-column: 1; }
 }
 
-/* desktop: right-anchored fixed-width like settings panel */
+/* -------- narrow-window fix for all fixed panels -------- */
+/* On desktop, floating panels must not overflow the viewport or cover the
+   sidebar. The sidebar is always visible at var(--sidebar-w) from the left,
+   so panels anchored at right:10px must be no wider than the main area
+   minus padding. */
 @media (min-width: 768px) {
-  #deepseek-panel {
+  #balance-panel {
     left: auto;
     right: 10px;
-    width: 300px;
-    max-width: none;
+    width: 280px;
+    max-width: calc(100vw - var(--sidebar-w) - 20px);
     margin: 0;
   }
+  /* Settings panel too */
+  .settings-panel {
+    max-width: calc(100vw - var(--sidebar-w) - 20px);
+  }
 }
+/* On wider screens, panels can be a bit more spacious */
+@media (min-width: 1100px) {
+  #balance-panel { width: 300px; }
+}
+
+/* Panel body scrolling is handled by the base .settings-body rule
+   (flex child with overflow-y:auto). No extra overrides needed. */
 
 /* ===========================================================
    Tablet / desktop

@@ -10,7 +10,9 @@ import history from './routes/history.js';
 import filesystem from './routes/filesystem.js';
 import plans, { taskPlansRouter } from './routes/plans.js';
 import deepseek from './routes/deepseek.js';
+import kimi from './routes/kimi.js';
 import agentOutput from './routes/agent-output.js';
+import proxy, { pathProxyMiddleware, handleLegacyUrlParam, attachProxyWS } from './routes/proxy.js';
 import { projectsRouter as tasksOnProjects, byIdRouter as tasksById } from './routes/tasks.js';
 import { attachChatWS } from './routes/chat.js';
 import { loadConfig, getProject } from './config.js';
@@ -52,12 +54,31 @@ export function createApp() {
   app.use('/api/fs', filesystem);
   app.use('/api/plans', plans);
   app.use('/api/deepseek', deepseek);
+  app.use('/api/kimi', kimi);
   app.use('/api', agentOutput);
+
+  // URL proxy
+  //   /p/<encoded-url>  — path-based (middleware, all methods, primary scheme)
+  //   /proxy?url=...    — legacy query-param (redirects to /p/ scheme)
+  app.use('/p', pathProxyMiddleware);
+  app.get('/proxy', (req, res) => {
+    if (req.query.url) return handleLegacyUrlParam(req, res);
+    res.status(400).json({ error: 'missing url parameter' });
+  });
+
+  // Intercept GET /?url= before express.static serves index.html
+  app.get('/', (req, res, next) => {
+    if (req.query.url) return handleLegacyUrlParam(req, res);
+    next();
+  });
 
   app.use(express.static(PUBLIC_DIR, { index: 'index.html', extensions: ['html'] }));
 
-  // SPA fallback for any unknown GET that isn't /api/*
-  app.get(/^\/(?!api\/|ws$).*/, (_req, res) => {
+  // SPA fallback for any unknown GET that isn't /api/*, /ws, /p/, or /proxy
+  app.get(/^\/(?!api\/|ws|p\/|proxy).*/, (req, res) => {
+    if (req.query.url) {
+      return handleLegacyUrlParam(req, res);
+    }
     res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
   });
 
@@ -85,6 +106,7 @@ export async function startServer(opts = {}) {
   const app = createApp();
   const server = http.createServer(app);
   attachChatWS(server);
+  attachProxyWS(server);
 
   return new Promise((resolve) => {
     server.listen(PORT, HOST, () => {
