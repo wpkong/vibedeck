@@ -11,6 +11,7 @@ import filesystem from './routes/filesystem.js';
 import plans, { taskPlansRouter } from './routes/plans.js';
 import deepseek from './routes/deepseek.js';
 import kimi from './routes/kimi.js';
+import functions from './routes/functions.js';
 import agentOutput from './routes/agent-output.js';
 import proxy, { pathProxyMiddleware, handleLegacyUrlParam, attachProxyWS } from './routes/proxy.js';
 import { projectsRouter as tasksOnProjects, byIdRouter as tasksById } from './routes/tasks.js';
@@ -55,6 +56,7 @@ export function createApp() {
   app.use('/api/plans', plans);
   app.use('/api/deepseek', deepseek);
   app.use('/api/kimi', kimi);
+  app.use('/api/projects/:id/functions', functions);
   app.use('/api', agentOutput);
 
   // URL proxy
@@ -105,8 +107,25 @@ export async function startServer(opts = {}) {
 
   const app = createApp();
   const server = http.createServer(app);
-  attachChatWS(server);
-  attachProxyWS(server);
+  const chatWss = attachChatWS(null, { path: '/ws' });
+  const { wss: proxyWss, resolveTarget: resolveProxyTarget, pipeProxy } = attachProxyWS(null);
+
+  server.on('upgrade', (request, socket, head) => {
+    if (request.url === '/ws' || request.url.startsWith('/ws?')) {
+      chatWss.handleUpgrade(request, socket, head, (ws) => {
+        chatWss.emit('connection', ws, request);
+      });
+    } else {
+      const targetUrl = resolveProxyTarget(request);
+      if (targetUrl) {
+        proxyWss.handleUpgrade(request, socket, head, (clientWs) => {
+          pipeProxy(clientWs, targetUrl);
+        });
+      } else {
+        socket.destroy();
+      }
+    }
+  });
 
   return new Promise((resolve) => {
     server.listen(PORT, HOST, () => {

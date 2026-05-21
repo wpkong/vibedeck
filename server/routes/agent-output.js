@@ -142,10 +142,10 @@ async function readAgentOutput(filePath, afterLine) {
     if (converted) {
       if (Array.isArray(converted)) {
         for (const evt of converted) {
-          lines.push({ ...evt, _lineIdx });
+          lines.push({ ...evt, lineIdx });
         }
       } else {
-        lines.push({ ...converted, _lineIdx });
+        lines.push({ ...converted, lineIdx });
       }
     }
     lineIdx++;

@@ -36,12 +36,15 @@ export class ClaudeAdapter extends AIAdapter {
     this.disallowedTools = opts?.disallowedTools || null;
     // Cache file contents to generate diffs when files are edited externally
     this.fileCache = new Map();
+    // Accumulated usage for the current turn (across tool-use loop iterations)
+    this._lastUsage = null;
   }
 
   async send(text) {
     if (!text || !text.trim()) throw new Error('empty message');
     this.aborted = false;
     this.abortController = new AbortController();
+    this._lastUsage = null;
 
     // Warm the file cache by reading files that have been edited before.
     for (const [path, cached] of this.fileCache) {
@@ -216,6 +219,18 @@ export class ClaudeAdapter extends AIAdapter {
         const e = msg.event;
         if (!e) return null;
         if (e.type === 'message_start') {
+          const usage = e.message?.usage;
+          if (usage) {
+            this._lastUsage = {
+              inputTokens: usage.input_tokens || 0,
+              outputTokens: this._lastUsage?.outputTokens || 0,
+              cacheCreationTokens: usage.cache_creation_input_tokens || 0,
+              cacheReadTokens: usage.cache_read_input_tokens || 0,
+            };
+            try {
+              this.onEvent?.({ type: 'usage', ...this._lastUsage });
+            } catch {}
+          }
           return { type: 'stream_message_start', messageId: e.message?.id };
         }
         if (e.type === 'content_block_start') {
@@ -235,6 +250,21 @@ export class ClaudeAdapter extends AIAdapter {
         }
         if (e.type === 'content_block_stop') {
           return { type: 'stream_block_stop', index: e.index };
+        }
+        if (e.type === 'message_delta') {
+          const usage = e.usage;
+          if (usage) {
+            this._lastUsage = {
+              inputTokens: usage.input_tokens || 0,
+              outputTokens: (this._lastUsage?.outputTokens || 0) + (usage.output_tokens || 0),
+              cacheCreationTokens: usage.cache_creation_input_tokens || 0,
+              cacheReadTokens: usage.cache_read_input_tokens || 0,
+            };
+            try {
+              this.onEvent?.({ type: 'usage', ...this._lastUsage });
+            } catch {}
+          }
+          return { type: 'stream_message_stop' };
         }
         if (e.type === 'message_stop') {
           return { type: 'stream_message_stop' };

@@ -41,7 +41,21 @@ import { addClient, removeClient } from '../watcher.js';
 import { createTask, getTask, findTaskBySessionId } from '../tasks/manager.js';
 
 export function attachChatWS(server, opts = {}) {
-  const wss = new WebSocketServer({ server, path: opts.path || '/ws' });
+  // noServer: true to avoid conflict when multiple WebSocketServer instances
+  // share the same HTTP server (e.g. chat + terminal).  The main server
+  // entrypoint manually routes upgrade events by path.
+  const wss = new WebSocketServer({ noServer: true });
+  const path = opts.path || '/ws';
+
+  if (server) {
+    server.on('upgrade', (request, socket, head) => {
+      if (request.url === path || request.url.startsWith(path + '?')) {
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          wss.emit('connection', ws, request);
+        });
+      }
+    });
+  }
 
   wss.on('connection', (ws) => {
     /** @type {import('../tasks/manager.js').Task | null} */
