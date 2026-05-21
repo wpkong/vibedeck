@@ -23,8 +23,6 @@
     })();
   </script>
   <header id="topbar">
-    <img class="logo" src="/favicon.ico" alt="VibeDeck" width="24" height="24">
-    <button id="btn-files" class="icon-btn" aria-label="文件" title="侧栏">📁</button>
     <div class="select-wrap">
       <select id="project-select" aria-label="项目"></select>
     </div>
@@ -36,8 +34,15 @@
         <button class="project-menu-item" data-action="delete">🗑️ 删除项目</button>
       </div>
     </div>
-    <button id="btn-settings" class="icon-btn" aria-label="设置" title="设置">⚙️</button>
-    <button id="btn-balance" class="icon-btn" aria-label="API 余额" title="API 余额">💰</button>
+    <div class="topbar-right">
+      <button id="btn-files" class="icon-btn" aria-label="文件" title="侧栏">📁</button>
+      <div class="functions-menu-wrap" id="functions-wrap" hidden>
+        <button id="btn-functions" class="icon-btn" aria-label="功能" title="功能">⚡</button>
+        <div id="functions-menu" class="project-menu" hidden></div>
+      </div>
+      <button id="btn-settings" class="icon-btn" aria-label="设置" title="设置">⚙️</button>
+      <button id="btn-balance" class="icon-btn" aria-label="API 余额" title="API 余额">💰</button>
+    </div>
   </header>
 
   <aside id="sidebar" class="pane">
@@ -119,7 +124,9 @@
                   <option value="bypassPermissions">bypass</option>
                   <option value="default">default</option>
                 </select>
-                <span id="provider-label" class="provider-label"></span>
+                <div class="provider-info">
+                  <span id="provider-label" class="provider-label"></span>
+                </div>
                 <div class="chat-actions-right">
                   <button type="button" id="btn-plans" class="icon-btn-sm" title="计划预览">📋</button>
                   <button type="button" id="btn-reconnect" class="icon-btn-sm" title="重连">↻</button>
@@ -127,6 +134,7 @@
                   <button type="submit" id="btn-send" class="icon-btn-sm primary-icon" title="发送">➤</button>
                 </div>
               </div>
+              <div id="context-usage" class="context-usage"></div>
             </form>
           </div>
         </section>
@@ -200,6 +208,12 @@
       <div class="setting-row style-actions">
         <button id="btn-style-save" class="sm-btn">保存当前样式</button>
         <button id="btn-style-delete" class="sm-btn danger-btn" disabled>删除</button>
+      </div>
+      <div class="setting-row">
+        <label>页面标题</label>
+        <div class="setting-control">
+          <input type="text" id="setting-page-title" placeholder="VibeDeck" class="setting-input">
+        </div>
       </div>
       <div class="setting-row">
         <label>默认展开思考</label>
@@ -289,6 +303,18 @@
         </div>
         <button id="btn-kimi-clear" class="balance-clear-btn">清除认证</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Function result modal -->
+  <div id="function-result-panel" class="function-result-panel" hidden>
+    <div class="function-result-head">
+      <span id="function-result-title">功能执行</span>
+      <button id="btn-function-result-close" class="icon-btn-sm" title="关闭">×</button>
+    </div>
+    <div class="function-result-body">
+      <div id="function-result-status" class="function-result-status"></div>
+      <pre id="function-result-log"><code></code></pre>
     </div>
   </div>
 

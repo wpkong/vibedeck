@@ -13,6 +13,7 @@ import './modules/persistence.js';
 import './modules/plans.js';
 import './modules/balance.js';
 import './modules/styles.js';
+import './modules/functions.js';
 
 // Prevent viewport scroll on mobile (iOS Safari ignores overflow:hidden on body).
 // Only prevent default when the touch target is NOT inside a scrollable container

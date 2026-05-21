@@ -1,6 +1,6 @@
 import { state, $, $$, escapeHtml, activeChat, adapterRole, displayPath } from './core.js';
 import { renderMarkdown, stripIdeTags, looksLikeFilePath, highlightToolCode } from './markdown.js';
-import { openFile } from './files.js';
+import { openFile, isPlanFile } from './files.js';
 import { openPlan, togglePlansPanel } from './plans.js';
 import { setActive } from './ui.js';
 
@@ -415,7 +415,7 @@ export function addEditFile(filename, snippet, diff) {
     el.querySelector('.edit-name').textContent = shownName;
     el.querySelector('.edit-file-body').innerHTML = renderUnifiedDiff(diff);
     el.querySelector('.edit-file-header').addEventListener('click', () => {
-      if (fullPath) { openFile(fullPath); setActive('code'); }
+      if (fullPath) { openFile(fullPath); if (!isPlanFile(fullPath)) setActive('code'); }
     });
   } else if (hasSnippet) {
     // Fallback: show the snippet as a plain numbered code block.
@@ -430,7 +430,7 @@ export function addEditFile(filename, snippet, diff) {
     el.querySelector('.edit-name').textContent = shownName;
     el.querySelector('.edit-snippet-plain').textContent = snippet;
     el.querySelector('.edit-file-header').addEventListener('click', () => {
-      if (fullPath) { openFile(fullPath); setActive('code'); }
+      if (fullPath) { openFile(fullPath); if (!isPlanFile(fullPath)) setActive('code'); }
     });
   } else {
     // No snippet/diff — compact fallback.
@@ -438,7 +438,7 @@ export function addEditFile(filename, snippet, diff) {
     el.innerHTML = `✏️ 编辑了 <code class="file-ref" title="${escapeHtml(fullPath)}">${escapeHtml(shownName)}</code>`;
     el.querySelector('code').addEventListener('click', (e) => {
       e.stopPropagation();
-      if (fullPath) { openFile(fullPath); setActive('code'); }
+      if (fullPath) { openFile(fullPath); if (!isPlanFile(fullPath)) setActive('code'); }
     });
   }
 
@@ -1148,7 +1148,7 @@ $('#chat-log').addEventListener('click', (e) => {
     // visible text for older blocks rendered before the data attribute existed.
     const full = tf.dataset?.fullpath || tf.textContent.trim();
     openFile(full);
-    setActive('code');
+    if (!isPlanFile(full)) setActive('code');
     return;
   }
   // Only handle clicks inside assistant bodies (not tool blocks, not thinking)
@@ -1162,5 +1162,5 @@ $('#chat-log').addEventListener('click', (e) => {
   e.preventDefault();
   e.stopPropagation();
   openFile(text);
-  setActive('code');
+  if (!isPlanFile(text)) setActive('code');
 });

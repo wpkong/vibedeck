@@ -13,6 +13,24 @@ export function highlightToolCode(code, lang) {
   } catch { return escapeHtml(code); }
 }
 
+// Custom marked renderer that rewrites absolute http/https links to use the
+// VibeDeck proxy path-based scheme (/p/<encoded-url>) so that clicking a link
+// in chat opens it through the server-side reverse proxy and ES module
+// resolution works correctly inside proxied pages.
+function makeProxyRenderer() {
+  const renderer = new marked.Renderer();
+  const origLink = renderer.link.bind(renderer);
+  renderer.link = function (href, title, text) {
+    if (href && /^https?:\/\//i.test(href)) {
+      const proxyHref = `/p/${encodeURIComponent(href)}`;
+      const titleAttr = title ? ` title="${title.replace(/"/g, '&quot;')}"` : '';
+      return `<a href="${proxyHref}" target="_blank" rel="noopener"${titleAttr}>${text}</a>`;
+    }
+    return origLink(href, title, text);
+  };
+  return renderer;
+}
+
 export function renderMarkdown(text) {
   if (!text) return '';
   // Collapse 3+ consecutive newlines to 2 (preserve paragraph breaks, remove excess)
@@ -20,7 +38,8 @@ export function renderMarkdown(text) {
   if (!clean) return '';
   if (typeof marked !== 'undefined' && marked.parse) {
     try {
-      const raw = marked.parse(clean, { breaks: false, gfm: true });
+      const renderer = makeProxyRenderer();
+      const raw = marked.parse(clean, { breaks: false, gfm: true, renderer });
       const tmp = document.createElement('div');
       tmp.innerHTML = raw;
       if (window.hljs) {

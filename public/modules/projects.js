@@ -5,6 +5,7 @@ import { setActive, openDrawer, updateProviderUI } from './ui.js';
 import { loadTree, refreshTree, renderTabs, renderActiveFile } from './files.js';
 import { loadGit } from './git.js';
 import { loadSessionList, showSessionList, renderChatTabs, connectChatWS, restoreFromSnapshot } from './chats.js';
+import { loadFunctions } from './functions.js';
 import { persistFileState, persistChatState } from './persistence.js';
 
 // ----------------- topbar / projects -----------------
@@ -115,6 +116,8 @@ export function setEmptyState(msg) {
   renderTabs(); renderActiveFile();
   $('#git-status-list').innerHTML = '';
   $('#git-log-list').innerHTML = '';
+  const fw = $('#functions-wrap');
+  if (fw) fw.hidden = true;
 }
 
 export async function selectProject(id) {
@@ -154,7 +157,7 @@ export async function selectProject(id) {
   renderChatTabs();
   showSessionList();
 
-  await Promise.all([loadGit(), loadSessionList()]);
+  await Promise.all([loadGit(), loadSessionList(), loadFunctions()]);
   await loadTree('');
   await restoreFromSnapshot(savedFiles, savedChats);
   state.restoring = false;

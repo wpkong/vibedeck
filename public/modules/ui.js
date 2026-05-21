@@ -1,4 +1,14 @@
 import { $, $$, state, activeChat, adapterLabel, clamp } from './core.js';
+import { setPageTitle } from './chats.js';
+import {
+  populateStyleSelector,
+  applyStyle,
+  saveCurrentAsStyle,
+  deleteStyle,
+  updateDeleteButton,
+  getActiveStyleId,
+  findStyle,
+} from './styles.js';
 
 export function setActive(panel) {
   document.body.dataset.active = panel;
@@ -55,18 +65,46 @@ export function updateTabStatus(chatId) {
   }
 }
 
+function formatTokens(n) {
+  if (n == null) return '0';
+  if (n < 1000) return String(n);
+  return (n / 1000).toFixed(1) + 'K';
+}
+
 export function updateProviderUI() {
   const s = activeChat();
   const label = $('#provider-label');
+  const usageEl = $('#context-usage');
   if (!label) return;
   if (!s) {
     label.textContent = '';
     label.title = '';
+    if (usageEl) usageEl.textContent = '';
     return;
   }
   const name = adapterLabel(s.adapter || state.currentAdapter);
   label.textContent = name;
   label.title = `当前: ${name}`;
+  if (usageEl) {
+    const input = s.usage?.inputTokens ?? s.pendingInputTokens;
+    if (input != null) {
+      const parts = [];
+      parts.push(`${formatTokens(input)} in`);
+      const out = s.usage?.outputTokens ?? s.pendingOutputTokens;
+      if (out != null && out > 0) parts.push(`${formatTokens(out)} out`);
+      const cache = s.usage?.cacheReadTokens ?? s.pendingCacheReadTokens;
+      if (cache) parts.push(`${formatTokens(cache)} cache`);
+      usageEl.textContent = `· ${parts.join(' / ')}`;
+      const realIn = s.usage?.inputTokens ?? input;
+      const realOut = s.usage?.outputTokens ?? out ?? 0;
+      const realCache = s.usage?.cacheReadTokens ?? cache ?? 0;
+      const realCacheCreate = s.usage?.cacheCreationTokens ?? s.pendingCacheCreationTokens ?? 0;
+      usageEl.title = `上下文: ${formatTokens(realIn)} input / ${formatTokens(realOut)} output${realCacheCreate ? ` / ${formatTokens(realCacheCreate)} cache creation` : ''}${realCache ? ` / ${formatTokens(realCache)} cache read` : ''}`;
+    } else {
+      usageEl.textContent = '';
+      usageEl.title = '';
+    }
+  }
 }
 
 // ---- theme toggle ----
@@ -153,6 +191,17 @@ function persistFontSizes() {
   } catch {}
 }
 
+/** Read font sizes from computed styles and sync FONT_SIZE + display. */
+function syncFontSizeFromDOM() {
+  const styles = getComputedStyle(document.documentElement);
+  const chatSz = parseInt(styles.getPropertyValue('--chat-font-size').trim(), 10);
+  const codeSz = parseInt(styles.getPropertyValue('--code-font-size').trim(), 10);
+  if (!isNaN(chatSz)) FONT_SIZE.chat = clamp(chatSz, FONT_SIZE.min, FONT_SIZE.max);
+  if (!isNaN(codeSz)) FONT_SIZE.code = clamp(codeSz, FONT_SIZE.min, FONT_SIZE.max);
+  updateFontSizeDisplay('chat');
+  updateFontSizeDisplay('code');
+}
+
 (function initFontSizes() {
   try {
     const saved = localStorage.getItem('web-vibe:font-sizes');
@@ -174,6 +223,11 @@ export function toggleSettingsPanel(show) {
     panel.hidden = !panel.hidden;
   } else {
     panel.hidden = !show;
+  }
+  if (!panel.hidden) {
+    populateStyleSelector();
+    // Sync font size displays with computed values (a style may have changed them).
+    syncFontSizeFromDOM();
   }
 }
 
@@ -207,6 +261,38 @@ $$('#settings-panel .font-btn').forEach((btn) => {
   });
 });
 
+// ---- style selector & save/delete buttons ----
+const styleSelect = $('#setting-style-select');
+if (styleSelect) {
+  styleSelect.addEventListener('change', () => {
+    applyStyle(styleSelect.value);
+    updateDeleteButton(styleSelect.value);
+  });
+}
+
+const btnStyleSave = $('#btn-style-save');
+if (btnStyleSave) {
+  btnStyleSave.addEventListener('click', async () => {
+    // Simple inline prompt — avoid heavy dialog lib.
+    const name = prompt('请输入样式名称：');
+    if (!name || !name.trim()) return;
+    saveCurrentAsStyle(name.trim());
+    populateStyleSelector();
+  });
+}
+
+const btnStyleDelete = $('#btn-style-delete');
+if (btnStyleDelete) {
+  btnStyleDelete.addEventListener('click', () => {
+    const id = getActiveStyleId();
+    const style = findStyle(id);
+    if (!style || style.builtin) return;
+    if (!confirm(`确定要删除样式「${style.name}」吗？`)) return;
+    deleteStyle(id);
+    populateStyleSelector();
+  });
+}
+
 // ---- thinking toggle (in settings panel) ----
 const thinkingCheckbox = $('#setting-thinking-toggle');
 if (thinkingCheckbox) {
@@ -223,6 +309,27 @@ if (thinkingCheckbox) {
       // Collapse all
       $$('.thinking-details').forEach((d) => d.removeAttribute('open'));
     }
+  });
+}
+
+// ---- page title (in settings panel) ----
+const pageTitleInput = $('#setting-page-title');
+if (pageTitleInput) {
+  const DEFAULT_TITLE = 'VibeDeck';
+  try {
+    const saved = localStorage.getItem('web-vibe:page-title');
+    if (saved) {
+      pageTitleInput.value = saved;
+      setPageTitle(saved);
+    } else {
+      pageTitleInput.value = document.title || DEFAULT_TITLE;
+    }
+  } catch { pageTitleInput.value = document.title || DEFAULT_TITLE; }
+  pageTitleInput.addEventListener('change', () => {
+    const title = pageTitleInput.value.trim() || DEFAULT_TITLE;
+    pageTitleInput.value = title;
+    setPageTitle(title);
+    try { localStorage.setItem('web-vibe:page-title', title); } catch {}
   });
 }
 

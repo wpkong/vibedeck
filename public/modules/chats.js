@@ -411,7 +411,7 @@ export function renderEventToLog(evt, opts) {
 }
 
 export function recordEvent(chatId, evt) {
-  const s = state.chats.get(sessionId);
+  const s = state.chats.get(chatId);
   if (s) s.events.push(evt);
 }
 
@@ -538,9 +538,14 @@ export function debouncedRefreshAll() {
 let _titleFlashTimer = null;
 let _originalTitle = document.title;
 
+export function setPageTitle(title) {
+  document.title = title;
+  _originalTitle = title;
+}
+
 function bumpUnread(chatId) {
-  if (sid === state.activeChatId) return;
-  const s = state.chats.get(sid);
+  if (chatId === state.activeChatId) return;
+  const s = state.chats.get(chatId);
   if (!s) return;
   s.unreadCount = (s.unreadCount || 0) + 1;
   updateTabStatus(chatId);
@@ -559,18 +564,18 @@ function _flashTitle() {
       document.title = _originalTitle;
       return;
     }
-    document.title = flash ? `(${total}) 新消息 — VibeDeck` : _originalTitle;
+    document.title = flash ? `(${total}) 新消息 — ${_originalTitle}` : _originalTitle;
     flash = !flash;
   }, 1200);
 }
 
 function sendDesktopNotification(title, body, chatId) {
-  if (sid === state.activeChatId) return;
+  if (chatId === state.activeChatId) return;
   if (document.visibilityState === 'visible') return;
   if (!('Notification' in window)) return;
   if (Notification.permission === 'granted') {
-    const n = new Notification(title, { body, icon: '/icon.png', tag: sid });
-    n.onclick = () => { window.focus(); setActiveChat(sid); };
+    const n = new Notification(title, { body, icon: '/icon.png', tag: chatId });
+    n.onclick = () => { window.focus(); setActiveChat(chatId); };
   } else if (Notification.permission !== 'denied') {
     Notification.requestPermission().then((p) => {
       if (p === 'granted') sendDesktopNotification(title, body, chatId);
@@ -663,6 +668,10 @@ export function handleWSMessage(msg, sessionRef) {
     case 'stream_message_start':
       if (s) {
         s.streamBlocks = new Map();
+        delete s.pendingOutputTokens;
+        delete s.pendingInputTokens;
+        delete s.pendingCacheReadTokens;
+        delete s.pendingCacheCreationTokens;
         // If we receive a stream start while wsBusy is false, it means a turn
         // was incorrectly marked as done (e.g. premature turn_done or stale
         // history turn_end). Strip the bogus markers so new content renders
@@ -684,7 +693,7 @@ export function handleWSMessage(msg, sessionRef) {
             const dividers = root?.querySelectorAll('.chat-session-end');
             if (turnEnds?.length) turnEnds[turnEnds.length - 1].remove();
             if (dividers?.length) dividers[dividers.length - 1].remove();
-            setBusy(true, sid);
+            setBusy(true, chatId);
           }
         }
       }
@@ -723,11 +732,44 @@ export function handleWSMessage(msg, sessionRef) {
           block.body.textContent = block.text;
           scrollChatToBottom();
         }
+        // Rough real-time output token estimate while streaming
+        if (s && s.streamBlocks) {
+          let chars = 0;
+          for (const b of s.streamBlocks.values()) {
+            if (b.kind === 'text' || b.kind === 'thinking') chars += b.text.length;
+          }
+          s.pendingOutputTokens = Math.ceil(chars / 3);
+          if (isActive) updateProviderUI();
+        }
       }
       break;
     }
     case 'stream_block_stop': break;
-    case 'stream_message_stop': break;
+    case 'stream_message_stop': {
+      if (s) {
+        delete s.pendingOutputTokens;
+        delete s.pendingInputTokens;
+        delete s.pendingCacheReadTokens;
+        delete s.pendingCacheCreationTokens;
+      }
+      break;
+    }
+    case 'usage': {
+      if (s) {
+        s.usage = {
+          inputTokens: msg.inputTokens,
+          outputTokens: msg.outputTokens,
+          cacheCreationTokens: msg.cacheCreationTokens,
+          cacheReadTokens: msg.cacheReadTokens,
+        };
+        delete s.pendingOutputTokens;
+        delete s.pendingInputTokens;
+        delete s.pendingCacheReadTokens;
+        delete s.pendingCacheCreationTokens;
+        if (isActive) updateProviderUI();
+      }
+      break;
+    }
     case 'stream_finalize': {
       const map = s?.streamBlocks;
       const toDelete = [];
@@ -848,7 +890,7 @@ export function handleWSMessage(msg, sessionRef) {
       }
       if (isActive) {
         addTurnEnd(meta);
-        addChatEndDivider(sid);
+        addChatEndDivider(chatId);
         setBusy(false, chatId);
         loadGit();
         refreshTree();
@@ -926,7 +968,7 @@ export function handleWSMessage(msg, sessionRef) {
       }
       if (isActive) {
         addError(msg.message || 'unknown error');
-        addChatEndDivider(sid);
+        addChatEndDivider(chatId);
         setBusy(false, chatId);
       }
       break;
@@ -946,9 +988,9 @@ export function renameChat(_oldId, _newId) {
 }
 
 export function setBusy(busy, chatId) {
-  const s = sessionId ? state.chats.get(sessionId) : activeChat();
+  const s = chatId ? state.chats.get(chatId) : activeChat();
   if (s) s.wsBusy = busy;
-  updateTabStatus(sessionId || state.activeChatId);
+  updateTabStatus(chatId || state.activeChatId);
   if (s && s.id === state.activeChatId) {
     $('#btn-send').disabled = busy;
     $('#btn-abort').disabled = !busy;

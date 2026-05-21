@@ -68,7 +68,7 @@ export async function onTreeItemClick(li, entry) {
     $$('.tree-item.selected').forEach((x) => x.classList.remove('selected'));
     li.classList.add('selected');
     await openFile(entry.path);
-    setActive('code');
+    if (!isPlanFile(entry.path)) setActive('code');
   }
 }
 
@@ -288,6 +288,11 @@ function placePreviewEntry(entry) {
   state.openFiles.push(entry);
   state.activeKey = entry.key;
   state.previewKey = entry.key;
+}
+
+export function isPlanFile(rel) {
+  if (typeof rel !== 'string' || !rel.trim()) return false;
+  return /(?:^|\/)\.claude\/plans\/([^/]+\.md)$/.test(rel);
 }
 
 export function pinTab(key) {
@@ -604,10 +609,30 @@ export function renderActiveFile() {
     if (diffCachedBtn) diffCachedBtn.style.display = 'none';
     return;
   }
-  viewEl.style.display = '';
   emptyEl.style.display = 'none';
   const f = state.openFiles.find((x) => x.key === key);
   if (!f) return;
+
+  // Determine code-view / md-view visibility early so that markdown preview
+  // never leaves an empty #code-view <pre> taking up layout space — even
+  // during loading or other early-return paths.
+  const mdView = $('#md-view');
+  const toggleBtn = $('#md-toggle-btn');
+  const isMd = isMarkdownFile(f.path);
+  const showSource = isMd && f.sourceView === true;
+
+  // Markdown preview applies only to regular file views, not diffs or binary.
+  const useMdPreview = isMd && !showSource && f.kind !== 'diff' && !f.binary;
+
+  if (useMdPreview) {
+    // Markdown preview: hide the code <pre>, show the rendered-md container.
+    viewEl.style.display = 'none';
+    if (mdView) mdView.style.display = '';
+  } else {
+    // Source-code view (including non-markdown files, md source mode, diffs, binary).
+    viewEl.style.display = '';
+    if (mdView) mdView.style.display = 'none';
+  }
 
   // Cache to skip re-rendering identical content.
   const cache = block._renderCache;
@@ -618,21 +643,22 @@ export function renderActiveFile() {
   block._renderCache = cacheKey;
 
   $('#code-path').textContent = f.path + (f.kind === 'diff' ? '  (diff)' : '');
-  const mdView = $('#md-view');
-  const toggleBtn = $('#md-toggle-btn');
   if (f.loading) {
     $('#code-meta').textContent = '加载中…';
     setBlockPlain(block, '');
-    if (mdView) mdView.style.display = 'none';
     if (toggleBtn) toggleBtn.style.display = 'none';
     const diffCachedBtn = $('#btn-diff-cached');
     if (diffCachedBtn) diffCachedBtn.style.display = 'none';
+    // For markdown preview, keep mdView visible (shows previous content
+    // rather than a jarring blank area).  The header "加载中…" is enough feedback.
     return;
   }
   if (f.error) {
     $('#code-meta').textContent = '';
-    setBlockPlain(block, `打开失败: ${f.error}`);
+    // Ensure error text is visible even when md-preview had hidden code-view.
+    viewEl.style.display = '';
     if (mdView) mdView.style.display = 'none';
+    setBlockPlain(block, `打开失败: ${f.error}`);
     if (toggleBtn) toggleBtn.style.display = 'none';
     const diffCachedBtn = $('#btn-diff-cached');
     if (diffCachedBtn) diffCachedBtn.style.display = 'none';
@@ -640,7 +666,6 @@ export function renderActiveFile() {
   }
   if (f.kind === 'diff') {
     $('#code-meta').textContent = f.cached ? 'staged diff' : 'working tree diff';
-    if (mdView) mdView.style.display = 'none';
     if (toggleBtn) toggleBtn.style.display = 'none';
     updateDiffCachedToggle(f);
     renderDiffInto(block, f.content || '— 没有 diff —', extOf(f.path));
@@ -648,7 +673,6 @@ export function renderActiveFile() {
   }
   if (f.binary) {
     $('#code-meta').textContent = `二进制文件 (${formatBytes(f.size)})`;
-    if (mdView) mdView.style.display = 'none';
     if (toggleBtn) toggleBtn.style.display = 'none';
     const diffCachedBtn = $('#btn-diff-cached');
     if (diffCachedBtn) diffCachedBtn.style.display = 'none';
@@ -661,14 +685,11 @@ export function renderActiveFile() {
   const diffCachedBtn2 = $('#btn-diff-cached');
   if (diffCachedBtn2) diffCachedBtn2.style.display = 'none';
 
-  // Restore default code view when switching to a non-markdown file.
-  if (!isMarkdownFile(f.path)) {
-    if (mdView) mdView.style.display = 'none';
-    viewEl.style.display = '';
+  if (!isMd) {
     if (toggleBtn) toggleBtn.style.display = 'none';
   }
 
-  if (isMarkdownFile(f.path)) {
+  if (isMd) {
     renderMarkdownFile(block, f);
   } else {
     applyHighlight(block, f.content, f.ext);
