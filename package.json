@@ -25,6 +25,7 @@
     "@anthropic-ai/claude-code": "^2.1.138",
     "@highlightjs/cdn-assets": "^11.10.0",
     "@moonshot-ai/kimi-agent-sdk": "^0.1.8",
+    "@openai/codex-sdk": "^0.132.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
     "diff": "^9.0.0",
