@@ -12,7 +12,9 @@ import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 import { getProject } from '../config.js';
-import { findTaskBySessionId } from '../tasks/manager.js';
+import { findTaskBySessionId, deleteTask } from '../tasks/manager.js';
+import { getSessionEnvMeta, deleteSessionEnvMeta } from '../tasks/session-meta.js';
+import { deleteSessionForAdapter } from '../adapters/index.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -65,8 +67,10 @@ async function scanSessionMeta(file) {
       if (o.timestamp && !out.firstTs) {
         out.firstTs = o.timestamp;
       }
-      if (o.type === 'ai-title' && typeof o.title === 'string' && !out.title) {
-        out.title = o.title;
+      if (o.type === 'ai-title' && !out.title) {
+        // SDK writes "aiTitle" to JSONL, but the in-memory message uses "title"
+        const t = o.title || o.aiTitle;
+        if (typeof t === 'string' && t) out.title = t;
       }
       if (o.type === 'user' && o.message && !out.firstUser) {
         const c = o.message.content;
@@ -434,64 +438,344 @@ async function listDeepSeekSessions(cwd) {
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
+// Codex sessions stored in ~/.codex/sessions/<year>/<month>/<day>/rollout-<timestamp>-<uuid>.jsonl
+function codexSessionsDir() {
+  return path.join(os.homedir(), '.codex', 'sessions');
+}
+
+async function listCodexSessions(cwd) {
+  const baseDir = codexSessionsDir();
+  if (!fs.existsSync(baseDir)) return [];
+
+  // Load session index for titles
+  const indexPath = path.join(os.homedir(), '.codex', 'session_index.jsonl');
+  const titleMap = new Map();
+  if (fs.existsSync(indexPath)) {
+    const rl = readline.createInterface({ input: fs.createReadStream(indexPath), crlfDelay: Infinity });
+    for await (const line of rl) {
+      if (!line.trim()) continue;
+      try {
+        const o = JSON.parse(line);
+        if (o.id && typeof o.thread_name === 'string') {
+          titleMap.set(o.id, o.thread_name);
+        }
+      } catch {}
+    }
+  }
+
+  // Recursively find all jsonl files
+  const files = [];
+  async function walk(dir) {
+    if (!fs.existsSync(dir)) return;
+    const entries = await fsp.readdir(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      const fp = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        await walk(fp);
+      } else if (ent.name.endsWith('.jsonl')) {
+        files.push(fp);
+      }
+    }
+  }
+  await walk(baseDir);
+
+  const out = [];
+  for (const fp of files) {
+    try {
+      // Extract UUID from filename: rollout-...-<uuid>.jsonl
+      const basename = path.basename(fp, '.jsonl');
+      const uuidMatch = basename.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+      const id = uuidMatch ? uuidMatch[0] : basename;
+
+      // Read first line to check cwd (session_meta can be >8KB, so use readline)
+      let sessionCwd = null;
+      try {
+        const rl = readline.createInterface({ input: fs.createReadStream(fp), crlfDelay: Infinity });
+        for await (const line of rl) {
+          if (!line.trim()) continue;
+          try {
+            const o = JSON.parse(line);
+            if (o.type === 'session_meta' && o.payload?.cwd) {
+              sessionCwd = o.payload.cwd;
+            }
+          } catch {}
+          break; // only need the first non-empty line
+        }
+      } catch {}
+      if (sessionCwd !== cwd) continue;
+
+      const st = await fsp.stat(fp);
+      const title = titleMap.get(id) || '(空对话)';
+      out.push({ id, adapter: 'codex', title, mtime: st.mtimeMs, size: st.size, file: fp });
+    } catch {}
+  }
+  return out.sort((a, b) => b.mtime - a.mtime);
+}
+
+async function readCodexSession(file) {
+  if (!fs.existsSync(file)) return [];
+  const events = [];
+  const pendingToolIds = [];
+  const rl = readline.createInterface({
+    input: fs.createReadStream(file),
+    crlfDelay: Infinity,
+  });
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; }
+    const out = convertCodexEvent(obj, pendingToolIds);
+    if (out) {
+      if (Array.isArray(out)) events.push(...out);
+      else events.push(out);
+    }
+  }
+  return injectTurnEnds(events);
+}
+
+function convertCodexEvent(o, pendingToolIds) {
+  if (o.type === 'event_msg' && o.payload) {
+    const p = o.payload;
+    if (p.type === 'user_message' && p.message) {
+      return { type: 'user', text: p.message };
+    }
+    if (p.type === 'agent_message' && p.message) {
+      return { type: 'assistant', text: p.message };
+    }
+  }
+  if (o.type === 'response_item' && o.payload) {
+    const p = o.payload;
+    if (p.type === 'reasoning' && p.content) {
+      return { type: 'thinking', text: p.content };
+    }
+    if (p.type === 'function_call' && p.name) {
+      const id = p.id || `fc_${pendingToolIds.length}`;
+      let input;
+      try { input = JSON.parse(p.arguments); } catch { input = p.arguments; }
+      pendingToolIds.push(id);
+      return { type: 'tool_use', id, name: p.name, input };
+    }
+    if (p.type === 'function_call_output') {
+      const toolUseId = pendingToolIds.length > 0 ? pendingToolIds.shift() : null;
+      return { type: 'tool_result', toolUseId, output: p.output || '', isError: false };
+    }
+  }
+  return null;
+}
+
 router.get('/sessions', async (req, res) => {
   const proj = getProject(req.params.id);
   if (!proj) return res.status(404).json({ error: 'project not found' });
   if (!fs.existsSync(proj.path)) return res.status(410).json({ error: 'project path is gone' });
   try {
-    // Claude sessions
-    const claudeSessions = await listSessions(proj.path);
-    const out = [];
-    for (const s of claudeSessions) {
-      const meta = await scanSessionMeta(s.file);
-      const linked = findTaskBySessionId(proj.id, 'claude', s.id);
-      out.push({
-        id: s.id,
-        adapter: 'claude',
-        title: meta.title,
-        messageCount: null,
-        firstTs: meta.firstTs,
-        lastTs: s.mtime,
-        mtime: s.mtime,
-        size: s.size,
-        taskId: linked?.id || null,
-      });
+    const limit = Math.max(1, Math.min(200, parseInt(req.query.limit) || 20));
+    const offset = Math.max(0, parseInt(req.query.offset) || 0);
+
+    // ── Step 1: Light listing — collect all sessions with just mtime + ref (no metadata scan) ──
+    const light = [];
+
+    // Claude — listSessions() already returns light entries (readdir + stat only, no scanSessionMeta)
+    const claudeList = await listSessions(proj.path);
+    for (const s of claudeList) {
+      light.push({ id: s.id, adapter: 'claude', mtime: s.mtime, size: s.size, _file: s.file });
     }
-    // DeepSeek sessions
-    const dsSessions = await listDeepSeekSessions(proj.path);
-    for (const s of dsSessions) {
-      const linked = findTaskBySessionId(proj.id, s.adapter, s.id);
-      out.push({
-        id: s.id,
-        adapter: s.adapter,
-        title: s.title,
-        messageCount: s.messageCount,
-        firstTs: s.firstTs,
-        lastTs: s.mtime,
-        mtime: s.mtime,
-        size: s.size,
-        taskId: linked?.id || null,
-      });
+
+    // DeepSeek — read only first 4 KB per file to extract workspace filter + id
+    const dsDir = deepSeekSessionsDir();
+    if (fs.existsSync(dsDir)) {
+      const dsFiles = (await fsp.readdir(dsDir)).filter(f => f.endsWith('.json'));
+      for (const f of dsFiles) {
+        const fp = path.join(dsDir, f);
+        try {
+          const st = await fsp.stat(fp);
+          const fd = await fsp.open(fp, 'r');
+          const buf = Buffer.alloc(4096);
+          const { bytesRead } = await fd.read(buf, 0, 4096, 0);
+          await fd.close();
+          const chunk = buf.toString('utf8', 0, bytesRead);
+          // Only include sessions belonging to this project
+          const wsMatch = chunk.match(/"workspace"\s*:\s*"([^"]+)"/);
+          if (!wsMatch || wsMatch[1] !== proj.path) continue;
+          const idMatch = chunk.match(/"id"\s*:\s*"([^"]+)"/);
+          const id = idMatch ? idMatch[1] : f.slice(0, -'.json'.length);
+          light.push({ id, adapter: 'deepseek', mtime: st.mtimeMs, size: st.size, _file: fp });
+        } catch {}
+      }
     }
-    // Kimi sessions
-    const kimiSessions = await listKimiSessions(proj.path);
-    for (const s of kimiSessions) {
-      const linked = findTaskBySessionId(proj.id, s.adapter, s.id);
-      out.push({
-        id: s.id,
-        adapter: s.adapter,
-        title: s.title,
-        messageCount: null,
-        firstTs: null,
-        lastTs: s.mtime,
-        mtime: s.mtime,
-        size: s.size,
-        taskId: linked?.id || null,
+
+    // Kimi — just stat wire.jsonl for mtime
+    const kimiDir = kimiSessionsDir(proj.path);
+    if (fs.existsSync(kimiDir)) {
+      const kimiEntries = (await fsp.readdir(kimiDir)).filter(f => {
+        try { return fs.statSync(path.join(kimiDir, f)).isDirectory(); } catch { return false; }
       });
+      for (const id of kimiEntries) {
+        const sessionDir = path.join(kimiDir, id);
+        const wirePath = path.join(sessionDir, 'wire.jsonl');
+        const statePath = path.join(sessionDir, 'state.json');
+        let mtime = 0, size = 0;
+        if (fs.existsSync(wirePath)) {
+          const st = await fsp.stat(wirePath);
+          mtime = st.mtimeMs; size = st.size;
+        } else if (fs.existsSync(statePath)) {
+          const st = await fsp.stat(statePath);
+          mtime = st.mtimeMs; size = st.size;
+        }
+        if (mtime) light.push({ id, adapter: 'kimi', mtime, size, _dir: sessionDir });
+      }
     }
-    // Sort by mtime descending
-    out.sort((a, b) => b.mtime - a.mtime);
-    res.json({ sessions: out });
+
+    // Codex — walk tree for files + read first line to filter by cwd; skip title index for now
+    const codexBase = codexSessionsDir();
+    if (fs.existsSync(codexBase)) {
+      const codexFiles = [];
+      async function walk(dir) {
+        if (!fs.existsSync(dir)) return;
+        const entries = await fsp.readdir(dir, { withFileTypes: true });
+        for (const ent of entries) {
+          const fp = path.join(dir, ent.name);
+          if (ent.isDirectory()) await walk(fp);
+          else if (ent.name.endsWith('.jsonl')) codexFiles.push(fp);
+        }
+      }
+      await walk(codexBase);
+      for (const fp of codexFiles) {
+        try {
+          const basename = path.basename(fp, '.jsonl');
+          const uuidMatch = basename.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+          const id = uuidMatch ? uuidMatch[0] : basename;
+          // Read first line to check project match
+          let sessionCwd = null;
+          try {
+            const rl = readline.createInterface({ input: fs.createReadStream(fp), crlfDelay: Infinity });
+            for await (const line of rl) {
+              if (!line.trim()) continue;
+              try {
+                const o = JSON.parse(line);
+                if (o.type === 'session_meta' && o.payload?.cwd) { sessionCwd = o.payload.cwd; }
+              } catch {}
+              break;
+            }
+          } catch {}
+          if (sessionCwd !== proj.path) continue;
+          const st = await fsp.stat(fp);
+          light.push({ id, adapter: 'codex', mtime: st.mtimeMs, size: st.size, _file: fp });
+        } catch {}
+      }
+    }
+
+    // ── Step 2: Sort by mtime desc, slice to page ──
+    light.sort((a, b) => b.mtime - a.mtime);
+    const total = light.length;
+    const page = light.slice(offset, offset + limit);
+
+    // ── Step 3: Enrich only the page entries (title, messageCount, firstTs) ──
+    // Pre-load codex title index once if any codex entries in page
+    let codexTitleMap = null;
+    if (page.some(e => e.adapter === 'codex')) {
+      codexTitleMap = new Map();
+      const indexPath = path.join(os.homedir(), '.codex', 'session_index.jsonl');
+      if (fs.existsSync(indexPath)) {
+        try {
+          const rl = readline.createInterface({ input: fs.createReadStream(indexPath), crlfDelay: Infinity });
+          for await (const line of rl) {
+            if (!line.trim()) continue;
+            try {
+              const o = JSON.parse(line);
+              if (o.id && typeof o.thread_name === 'string') codexTitleMap.set(o.id, o.thread_name);
+            } catch {}
+          }
+        } catch {}
+      }
+    }
+
+    const sessions = [];
+    for (const entry of page) {
+      const linked = findTaskBySessionId(proj.id, entry.adapter, entry.id);
+      const base = {
+        id: entry.id, adapter: entry.adapter,
+        title: null, messageCount: null, firstTs: null,
+        lastTs: entry.mtime, mtime: entry.mtime, size: entry.size,
+        taskId: linked?.id || null,
+      };
+
+      if (entry.adapter === 'claude') {
+        const meta = await scanSessionMeta(entry._file);
+        base.title = meta.title;
+        base.firstTs = meta.firstTs;
+      } else if (entry.adapter === 'deepseek') {
+        // Read full file for title + messageCount (only for this page entry)
+        try {
+          const raw = await fsp.readFile(entry._file, 'utf8');
+          const data = JSON.parse(raw);
+          const meta = data.metadata || {};
+          let title = meta.title || null;
+          if (!title || title.startsWith('<')) {
+            const msgs = data.messages || [];
+            for (let i = msgs.length - 1; i >= 0; i--) {
+              if (msgs[i].role !== 'user') continue;
+              const t = extractDeepSeekText(msgs[i].content);
+              if (t) { title = t.slice(0, 60).replace(/\s+/g, ' ').trim(); break; }
+            }
+          }
+          base.title = title || '(空对话)';
+          base.messageCount = meta.message_count || null;
+          base.firstTs = meta.created_at || null;
+        } catch { base.title = '(空对话)'; }
+      } else if (entry.adapter === 'kimi') {
+        try {
+          const statePath = path.join(entry._dir, 'state.json');
+          if (fs.existsSync(statePath)) {
+            const raw = await fsp.readFile(statePath, 'utf8');
+            const state = JSON.parse(raw);
+            base.title = state.custom_title || null;
+          }
+          if (!base.title) {
+            const wirePath = path.join(entry._dir, 'wire.jsonl');
+            if (fs.existsSync(wirePath)) {
+              base.title = await scanKimiFirstUser(wirePath);
+            }
+          }
+        } catch {}
+        if (!base.title) base.title = '(空对话)';
+      } else if (entry.adapter === 'codex') {
+        base.title = (codexTitleMap && codexTitleMap.get(entry.id)) || '(空对话)';
+      }
+
+      // Attach env preset name from session-meta if available
+      const envMeta = getSessionEnvMeta(entry.adapter, entry.id);
+      if (envMeta) base.envPresetName = envMeta.envPresetName;
+
+      sessions.push(base);
+    }
+
+    res.json({ sessions, total, hasMore: offset + limit < total });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.delete('/sessions', async (req, res) => {
+  const proj = getProject(req.params.id);
+  if (!proj) return res.status(404).json({ error: 'project not found' });
+
+  const { adapter, sessionId } = req.body;
+  if (!adapter || !sessionId) {
+    return res.status(400).json({ error: 'adapter and sessionId are required' });
+  }
+
+  try {
+    // Dispose any active task bound to this session
+    const linked = findTaskBySessionId(proj.id, adapter, sessionId);
+    if (linked) deleteTask(linked.id);
+
+    // Clean up session env meta
+    deleteSessionEnvMeta(adapter, sessionId);
+
+    // Delete session files via the adapter's own delete logic
+    await deleteSessionForAdapter(adapter, proj.path, sessionId);
+
+    res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -506,11 +790,13 @@ router.get('/history', async (req, res) => {
     const claudeSessions = await listSessions(proj.path);
     const dsSessions = await listDeepSeekSessions(proj.path);
     const kimiSessions = await listKimiSessions(proj.path);
+    const codexSessions = await listCodexSessions(proj.path);
     // Merge all adapters
     const all = [
       ...claudeSessions.map((s) => ({ ...s, adapter: 'claude' })),
       ...dsSessions,
       ...kimiSessions,
+      ...codexSessions,
     ].sort((a, b) => b.mtime - a.mtime);
 
     if (!all.length) {
@@ -524,6 +810,8 @@ router.get('/history', async (req, res) => {
       events = await readDeepSeekSession(session.file);
     } else if (session.adapter === 'kimi') {
       events = await readKimiSession(kimiSessionsDir(proj.path), session.id);
+    } else if (session.adapter === 'codex') {
+      events = await readCodexSession(session.file);
     } else {
       events = await readSession(session.file);
     }
