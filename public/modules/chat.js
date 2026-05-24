@@ -62,7 +62,7 @@ export function addAssistant(text, kind, opts) {
     }
   }
   appendOrPrepend(el, opts);
-  if (!opts) scrollChatToBottom();
+  if (!opts) maybeScrollChatToBottom();
   return el;
 }
 
@@ -71,7 +71,7 @@ export function addSystem(text, opts) {
   el.className = 'chat-msg chat-system';
   el.textContent = text;
   appendOrPrepend(el, opts);
-  if (!opts) scrollChatToBottom();
+  if (!opts) maybeScrollChatToBottom();
   return el;
 }
 
@@ -94,7 +94,7 @@ export function addTurnEnd(meta, opts) {
   label.textContent = parts.join(' · ');
   el.appendChild(label);
   appendOrPrepend(el, opts);
-  if (!opts) scrollChatToBottom();
+  if (!opts) maybeScrollChatToBottom();
   return el;
 }
 
@@ -106,8 +106,12 @@ export function addError(text) {
   scrollChatToBottom();
 }
 
+// --- TODO tracking (for the floating panel) ---
 export function addTodoList(items) {
   if (!items || !items.length) return;
+  // Refresh the floating panel if it's open
+  renderTodosPanel();
+
   const el = document.createElement('div');
   el.className = 'chat-msg chat-todo';
   const done = items.filter((i) => i.status === 'completed').length;
@@ -123,6 +127,66 @@ export function addTodoList(items) {
   currentChatContainer().appendChild(el);
   scrollChatToBottom();
 }
+
+// --- floating TODO panel ---
+export function toggleTodosPanel(show) {
+  const panel = $('#todos-panel');
+  if (!panel) return;
+  if (show == null) {
+    panel.hidden = !panel.hidden;
+  } else {
+    panel.hidden = !show;
+  }
+  if (!panel.hidden) {
+    renderTodosPanel();
+  }
+}
+
+export function refreshTodosPanel() {
+  const panel = $('#todos-panel');
+  if (!panel || panel.hidden) return;
+  renderTodosPanel();
+}
+
+function renderTodosPanel() {
+  const panel = $('#todos-panel');
+  const content = $('#todos-content');
+  if (!panel || panel.hidden || !content) return;
+
+  // Find the latest todo_list from the active chat's events
+  const s = activeChat();
+  let items = null;
+  if (s && s.events) {
+    for (let i = s.events.length - 1; i >= 0; i--) {
+      if (s.events[i].type === 'todo_list') {
+        items = s.events[i].items;
+        break;
+      }
+    }
+  }
+
+  if (!items || !items.length) {
+    content.innerHTML = '<div class="todos-empty">暂无 TODO</div>';
+    return;
+  }
+
+  const done = items.filter((i) => i.status === 'completed').length;
+  const total = items.length;
+  const parts = items.map((i) => {
+    const icon = i.status === 'completed' ? '✅' : i.status === 'in_progress' ? '🔄' : '⬜';
+    const cls = i.status === 'completed' ? 'done' : i.status === 'in_progress' ? 'active' : 'pending';
+    return `<div class="todos-item ${cls}">
+      <span class="todos-item-icon">${icon}</span>
+      <span class="todos-item-text">${escapeHtml(i.content || i.activeForm || '')}</span>
+    </div>`;
+  });
+
+  content.innerHTML = `
+    <div class="todos-summary">共 ${total} 项，已完成 ${done} 项</div>
+    ${parts.join('')}`;
+}
+
+$('#btn-todos-close')?.addEventListener('click', () => toggleTodosPanel(false));
 
 export function addAskUserQuestion(questions, toolUseId) {
   if (!questions || !questions.length) return;
@@ -370,7 +434,7 @@ export function addPlanModeEnter(msg, opts) {
       ${question ? `<div class="plan-enter-question">${escapeHtml(question)}</div>` : ''}
     </div>`;
   appendOrPrepend(el, opts);
-  if (!opts) scrollChatToBottom();
+  if (!opts) maybeScrollChatToBottom();
   return el;
 }
 
@@ -385,7 +449,7 @@ export function addPlanSaved(msg, opts) {
       </div>
     </div>`;
   appendOrPrepend(el, opts);
-  if (!opts) scrollChatToBottom();
+  if (!opts) maybeScrollChatToBottom();
   return el;
 }
 
@@ -504,8 +568,31 @@ export function upsertToolBlock(msg, opts) {
   const container = currentChatContainer();
   let block;
 
+  function findToolBlock(id) {
+    if (!id) return null;
+    let b = container.querySelector(`.chat-tool[data-tool-use-id="${id}"]`);
+    if (b) return b;
+    for (const group of container.querySelectorAll('.chat-tool-group')) {
+      b = group.querySelector(`.chat-tool[data-tool-use-id="${id}"]`);
+      if (b) return b;
+    }
+    return null;
+  }
+
+  function updateGroupSummary(group) {
+    const tools = group.querySelectorAll('.chat-tool');
+    const summary = group.querySelector('.tool-group-summary');
+    if (!summary) return;
+    if (tools.length === 1) {
+      const name = tools[0].querySelector('.tool-name')?.textContent || 'Tool';
+      summary.textContent = `🔧 ${name}`;
+    } else {
+      summary.textContent = `🔧 使用了 ${tools.length} 个工具`;
+    }
+  }
+
   if (isResult) {
-    block = msg.toolUseId ? container.querySelector(`.chat-tool[data-tool-use-id="${msg.toolUseId}"]`) : null;
+    block = findToolBlock(msg.toolUseId);
   }
 
   if (isResult && block) {
@@ -532,9 +619,11 @@ export function upsertToolBlock(msg, opts) {
       block.querySelector('.tool-details')?.setAttribute('open', '');
     }
     if (msg.isError) block.classList.add('chat-error');
+    const group = block.closest('.chat-tool-group');
+    if (group) updateGroupSummary(group);
+    return block;
   } else if (!isResult) {
-    // Create new tool_use block — expand this one, collapse previous
-    container.querySelectorAll('.tool-details').forEach((d) => d.removeAttribute('open'));
+    // Create new tool_use block
     block = document.createElement('div');
     block.className = 'chat-msg chat-tool';
     if (msg.id) block.dataset.toolUseId = msg.id;
@@ -585,15 +674,50 @@ export function upsertToolBlock(msg, opts) {
     }
     const icon = isRead ? '📄' : '🔧';
     block.innerHTML = `
-      <details class="tool-details" open>
+      <details class="tool-details">
         <summary class="chat-role">${icon} <span class="tool-name"></span>${roleExtra}</summary>
         <div class="chat-body">
           ${bodyHtml}
         </div>
       </details>`;
     block.querySelector('.tool-name').textContent = toolName;
+
+    // Group consecutive tool calls into a single collapsible block
+    if (!opts || !opts.prepend) {
+      const last = container.lastElementChild;
+      if (last && last.classList.contains('chat-tool-group')) {
+        const body = last.querySelector('.tool-group-body');
+        body.appendChild(block);
+        updateGroupSummary(last);
+        block.querySelector('.tool-details')?.setAttribute('open', '');
+        maybeScrollChatToBottom();
+        return block;
+      }
+      if (last && last.classList.contains('chat-tool')) {
+        const group = document.createElement('div');
+        group.className = 'chat-msg chat-tool-group';
+        group.innerHTML = `
+          <details class="tool-group-details">
+            <summary class="tool-group-summary"></summary>
+            <div class="tool-group-body"></div>
+          </details>`;
+        container.replaceChild(group, last);
+        const body = group.querySelector('.tool-group-body');
+        body.appendChild(last);
+        last.querySelector('.tool-details')?.removeAttribute('open');
+        body.appendChild(block);
+        block.querySelector('.tool-details')?.setAttribute('open', '');
+        updateGroupSummary(group);
+        maybeScrollChatToBottom();
+        return block;
+      }
+    }
+
+    // Fallback: standalone tool block
+    block.querySelector('.tool-details')?.setAttribute('open', '');
     appendOrPrepend(block, opts);
-    scrollChatToBottom();
+    maybeScrollChatToBottom();
+    return block;
   } else if (isResult) {
     // tool_result without matching tool_use — standalone block
     block = document.createElement('div');
@@ -613,7 +737,7 @@ export function upsertToolBlock(msg, opts) {
       appendOrPrepend(block, opts);
     } else {
       container.appendChild(block);
-      scrollChatToBottom();
+      maybeScrollChatToBottom();
     }
   }
   return block;
@@ -642,13 +766,34 @@ export function addChatEndDivider(taskId, opts) {
     <div class="chat-end-id" title="${escapeHtml(taskId)}">${escapeHtml(taskId)}</div>
     <div class="chat-end-line"></div>`;
   appendOrPrepend(el, opts);
-  if (!opts) scrollChatToBottom();
+  if (!opts) maybeScrollChatToBottom();
   return el;
 }
 
 export function scrollChatToBottom() {
   const log = $('#chat-log');
   log.scrollTop = log.scrollHeight;
+}
+
+/**
+ * Check if the user's scroll position is near the bottom of the chat log.
+ * Returns true if the user is within `threshold` pixels of the bottom,
+ * meaning they are "following along" and auto-scroll should be active.
+ */
+export function isUserNearBottom(threshold = 80) {
+  const log = $('#chat-log');
+  return log.scrollHeight - log.scrollTop - log.clientHeight <= threshold;
+}
+
+/**
+ * Conditional auto-scroll: only scrolls to bottom if the user is already
+ * near the bottom. Use this during streaming so that a user who has scrolled
+ * up to read earlier content isn't forcibly dragged back down.
+ */
+export function maybeScrollChatToBottom(threshold = 80) {
+  if (isUserNearBottom(threshold)) {
+    scrollChatToBottom();
+  }
 }
 
 // -------- message queue panel --------
@@ -841,7 +986,8 @@ export function addAgentBlock(msg, opts) {
   const description = msg.description || msg.prompt || '';
   const agentId = msg.agentId || '';
   const outputFile = msg.outputFile || '';
-  const hasOutput = !!(agentId && outputFile);
+  const output = msg.output || '';
+  const hasOutputFile = !!(agentId && outputFile);
 
   // Build details sections
   let detailsHtml = '';
@@ -862,8 +1008,18 @@ export function addAgentBlock(msg, opts) {
 
   // Action buttons
   let actionsHtml = '';
-  if (hasOutput) {
+  if (hasOutputFile) {
     actionsHtml = `<button class="agent-btn agent-view-btn" data-agent-id="${escapeHtml(agentId)}" data-output-file="${escapeHtml(outputFile)}">📄 查看输出</button>`;
+  }
+
+  // For sync agents (no outputFile) show the raw output directly
+  let outputHtml = '';
+  if (!hasOutputFile && output) {
+    const shortOutput = output.length > 600 ? output.slice(0, 600) + '…' : output;
+    outputHtml = `<details class="tool-section">
+      <summary>Agent 输出</summary>
+      <pre><code>${escapeHtml(shortOutput)}</code></pre>
+    </details>`;
   }
 
   el.innerHTML = `
@@ -871,12 +1027,13 @@ export function addAgentBlock(msg, opts) {
       <summary class="chat-role">🤖 <span class="agent-label">Sub-agent</span></summary>
       <div class="chat-body">
         ${detailsHtml}
+        ${outputHtml}
         ${actionsHtml ? `<div class="agent-actions">${actionsHtml}</div>` : ''}
       </div>
     </details>`;
 
   // Bind "View Output" button
-  if (hasOutput) {
+  if (hasOutputFile) {
     el.querySelector('.agent-view-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       showAgentOutput(agentId, outputFile, description);
@@ -884,7 +1041,7 @@ export function addAgentBlock(msg, opts) {
   }
 
   appendOrPrepend(el, opts);
-  if (!opts) scrollChatToBottom();
+  if (!opts) maybeScrollChatToBottom();
   return el;
 }
 
@@ -1122,6 +1279,92 @@ function renderAgentOutputEvent(evt, container) {
   }
 
   container.appendChild(el);
+}
+
+// ---- streaming agent block (Kimi SubagentEvent) ----
+
+const _agentStreamBlocks = new Map(); // toolUseId -> { textEl, thinkingEl, text: '', thinking: '' }
+
+export function addStreamingAgentBlock(msg) {
+  const el = document.createElement('div');
+  el.className = 'chat-msg chat-agent';
+  if (msg.toolUseId) el.dataset.toolUseId = msg.toolUseId;
+
+  const subagentType = msg.subagentType || '';
+  const description = msg.description || msg.prompt || '';
+
+  let detailsHtml = '';
+  if (description) {
+    const shortDesc = description.length > 200 ? description.slice(0, 200) + '…' : description;
+    detailsHtml += `<div class="agent-desc">${escapeHtml(shortDesc)}</div>`;
+  }
+  if (subagentType) {
+    detailsHtml += `<div class="agent-meta-row"><span class="agent-meta-label">类型</span> <code>${escapeHtml(subagentType)}</code></div>`;
+  }
+
+  el.innerHTML = `
+    <details class="agent-details" open>
+      <summary class="chat-role">🤖 <span class="agent-label">Sub-agent</span> <span class="agent-status" data-agent-status>运行中…</span></summary>
+      <div class="chat-body">
+        ${detailsHtml}
+        <div class="agent-stream-body" data-agent-stream></div>
+        <div class="agent-thinking-body" data-agent-thinking style="display:none;"></div>
+      </div>
+    </details>`;
+
+  currentChatContainer().appendChild(el);
+  maybeScrollChatToBottom();
+
+  const streamBody = el.querySelector('[data-agent-stream]');
+  const thinkingBody = el.querySelector('[data-agent-thinking]');
+  _agentStreamBlocks.set(msg.toolUseId, {
+    el,
+    streamBody,
+    thinkingBody,
+    text: '',
+    thinking: '',
+  });
+  return el;
+}
+
+export function appendAgentDelta(msg) {
+  const block = _agentStreamBlocks.get(msg.parentToolCallId);
+  if (!block) return;
+
+  if (msg.kind === 'thinking') {
+    block.thinking += msg.text;
+    block.thinkingBody.style.display = '';
+    block.thinkingBody.textContent = block.thinking.trim();
+  } else {
+    block.text += msg.text;
+    // Render markdown incrementally — for streaming we just show plain text
+    // to avoid flicker, and finalize in finalizeAgentBlock.
+    block.streamBody.textContent = block.text;
+  }
+  maybeScrollChatToBottom();
+}
+
+export function finalizeAgentBlock(msg) {
+  const block = _agentStreamBlocks.get(msg.toolUseId);
+  if (!block) return;
+
+  // Final render with markdown
+  if (block.text) {
+    block.streamBody.innerHTML = renderMarkdown(block.text);
+    block.streamBody.querySelectorAll('code').forEach((c) => {
+      if (looksLikeFilePath(c.textContent.trim())) c.classList.add('file-ref');
+    });
+  }
+
+  // Update status label
+  const statusEl = block.el.querySelector('[data-agent-status]');
+  if (statusEl) {
+    statusEl.textContent = '已完成';
+    statusEl.classList.add('agent-status-done');
+  }
+
+  _agentStreamBlocks.delete(msg.toolUseId);
+  maybeScrollChatToBottom();
 }
 
 // Click file paths in assistant messages or tool blocks to open them in code tab

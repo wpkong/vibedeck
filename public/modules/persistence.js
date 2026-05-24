@@ -1,4 +1,4 @@
-import { state, storageKey } from './core.js';
+import { state, storageKey, gitStateKey } from './core.js';
 
 export function persistFileState() {
   if (state.restoring) return;
@@ -29,5 +29,29 @@ export function persistChatState() {
         ? state.activeChatId
         : null,
     }));
+  } catch {}
+}
+
+export function persistGitState() {
+  if (state.restoring) return;
+  const k = gitStateKey();
+  if (!k) return;
+  try {
+    localStorage.setItem(k, JSON.stringify({
+      collapsedRepos: [...state.collapsedRepos],
+    }));
+  } catch {}
+}
+
+export function readGitState() {
+  const k = gitStateKey();
+  if (!k) return;
+  try {
+    const raw = localStorage.getItem(k);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed.collapsedRepos && Array.isArray(parsed.collapsedRepos)) {
+      state.collapsedRepos = new Set(parsed.collapsedRepos);
+    }
   } catch {}
 }

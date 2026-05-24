@@ -1,6 +1,7 @@
 import { api, state, $, $$, formatRelativeTime } from './core.js';
 import { openDiff, refreshTree, updateTreeGitStatus } from './files.js';
 import { setActive } from './ui.js';
+import { persistGitState } from './persistence.js';
 
 export async function loadGit() {
   if (!state.current) return;
@@ -61,31 +62,45 @@ function formatRepoBranchSummary(repo) {
 function renderRepoStatusList(repos) {
   const list = $('#git-status-list');
   list.innerHTML = '';
+  const multi = repos.length > 1;
   for (const repo of repos) {
-    if (repos.length > 1) {
+    const repoPath = repo.path || '';
+    const collapsed = multi && state.collapsedRepos.has(repoPath);
+    if (multi) {
       const header = document.createElement('li');
       header.className = 'repo-header';
+      header.dataset.repo = repoPath;
       const branchInfo = formatRepoBranchSummary(repo);
       header.innerHTML = `
+        <span class="repo-collapse-arrow"></span>
         <span class="repo-name"></span>
         <span class="repo-meta"></span>
       `;
       header.querySelector('.repo-name').textContent = repo.path || '(root)';
       header.querySelector('.repo-meta').textContent = `${branchInfo} · ${repo.entries?.length || 0}`;
+      if (collapsed) header.classList.add('collapsed');
+      header.addEventListener('click', () => {
+        toggleRepoCollapse(repoPath, header);
+      });
       list.appendChild(header);
     }
     const entries = repo.entries || [];
     if (!entries.length) {
       const li = document.createElement('li');
       li.className = 'muted';
+      if (multi) li.classList.add('repo-entry');
+      if (collapsed) li.classList.add('collapsed');
+      if (multi) li.dataset.repo = repoPath;
       li.textContent = '工作区干净';
       list.appendChild(li);
       continue;
     }
     for (const e of entries) {
       const li = document.createElement('li');
+      if (multi) li.classList.add('repo-entry');
+      if (collapsed) li.classList.add('collapsed');
       li.dataset.path = e.path;
-      li.dataset.repo = repo.path || '';
+      li.dataset.repo = repoPath;
       const tag = describeStatus(e);
       const tagEl = document.createElement('span');
       tagEl.className = `status-tag ${tag.cls}`;
@@ -106,6 +121,22 @@ function renderRepoStatusList(repos) {
       list.appendChild(li);
     }
   }
+}
+
+function toggleRepoCollapse(repoPath, headerEl) {
+  const collapsed = !state.collapsedRepos.has(repoPath);
+  if (collapsed) {
+    state.collapsedRepos.add(repoPath);
+    headerEl.classList.add('collapsed');
+  } else {
+    state.collapsedRepos.delete(repoPath);
+    headerEl.classList.remove('collapsed');
+  }
+  // Toggle all entries belonging to this repo
+  $$(`#git-status-list li.repo-entry[data-repo="${CSS.escape(repoPath)}"]`).forEach(
+    (el) => el.classList.toggle('collapsed', collapsed)
+  );
+  persistGitState();
 }
 
 function setBadge(n) {

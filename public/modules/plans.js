@@ -110,11 +110,6 @@ function escapeHtml(s) {
 
 // --- event wiring ---
 
-$('#btn-plans').addEventListener('click', (e) => {
-  e.stopPropagation();
-  togglePlansPanel();
-});
-
 $('#btn-plans-close').addEventListener('click', () => {
   togglePlansPanel(false);
 });

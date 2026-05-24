@@ -1,12 +1,13 @@
 import {
-  api, state, $, $$, storageKey, activeChat, formatBytes,
+  api, state, $, $$, storageKey, activeChat, formatBytes, escapeHtml,
 } from './core.js';
 import { setActive, openDrawer, updateProviderUI } from './ui.js';
 import { loadTree, refreshTree, renderTabs, renderActiveFile } from './files.js';
 import { loadGit } from './git.js';
-import { loadSessionList, showSessionList, renderChatTabs, connectChatWS, restoreFromSnapshot } from './chats.js';
+import { loadSessionList, showSessionList, renderChatTabs, restoreFromSnapshot } from './chats.js';
 import { loadFunctions } from './functions.js';
-import { persistFileState, persistChatState } from './persistence.js';
+import { persistFileState, persistChatState, readGitState } from './persistence.js';
+import { loadEnvPresets, renderEnvPresetDropdown, initEnvPresetDialog, openEnvPresetDialog } from './env-presets.js';
 
 // ----------------- topbar / projects -----------------
 
@@ -91,6 +92,16 @@ export async function loadProjects() {
   }
   updateProviderUI();
 
+  // Restore saved env preset preference
+  const savedEnvPreset = localStorage.getItem('web-vibe:env-preset');
+  if (savedEnvPreset) state.currentEnvPreset = savedEnvPreset;
+
+  // Load env presets and init dialog
+  loadEnvPresets().then(() => {
+    renderEnvPresetDropdown();
+  });
+  initEnvPresetDialog();
+
   const queryProject = findProjectByQuery(getProjectQueryParam());
   const last = localStorage.getItem('web-vibe:last-project');
   const initial = queryProject || state.projects.find((p) => p.id === last) || state.projects[0];
@@ -149,6 +160,7 @@ export async function selectProject(id) {
   $('#chat-log').innerHTML = '';
   state.availableSessions = [];
   state.gitRepos = [];
+  state.collapsedRepos = new Set();
   localStorage.setItem('web-vibe:last-project', id);
   syncProjectToURL(proj);
 
@@ -157,7 +169,9 @@ export async function selectProject(id) {
   renderChatTabs();
   showSessionList();
 
-  await Promise.all([loadGit(), loadSessionList(), loadFunctions()]);
+  readGitState();  // restore collapsed repo state before rendering git status
+
+  await Promise.all([loadGit(), loadSessionList(), loadFunctions(), loadEnvPresets()]);
   await loadTree('');
   await restoreFromSnapshot(savedFiles, savedChats);
   state.restoring = false;
@@ -178,12 +192,25 @@ $('#adapter-select').addEventListener('change', (e) => {
   updateProviderUI();
 });
 
+$('#env-preset-select').addEventListener('change', (e) => {
+  state.currentEnvPreset = e.target.value;
+  try { localStorage.setItem('web-vibe:env-preset', state.currentEnvPreset); } catch {}
+});
+
+$('#btn-settings-env-presets').addEventListener('click', () => {
+  openEnvPresetDialog();
+});
+
 $('#permission-select').addEventListener('change', async (e) => {
   state.permission = e.target.value;
   if (state.current) {
     try { await api(`/api/projects/${state.current}`, { method: 'PUT', body: { permissionMode: state.permission } }); } catch {}
+    // Propagate the new permission mode to the backend Task + adapter in-place,
+    // so the next send() uses the updated mode. No need to reconnect WS.
     const s = activeChat();
-    if (s) connectChatWS(s.id);
+    if (s && s.ws && s.ws.readyState === 1) {
+      s.ws.send(JSON.stringify({ type: 'set_permission', mode: state.permission }));
+    }
   }
 });
 
@@ -238,16 +265,39 @@ menu.addEventListener('click', (e) => {
   } else if (action === 'delete') {
     const proj = state.projects.find((p) => p.id === state.current);
     if (!proj) return;
-    if (!confirm(`确定删除项目 "${proj.name}" 吗？\n这不会删除本地文件。`)) return;
-    (async () => {
+    const msgEl = $('#confirm-delete-msg');
+    const okBtn = $('#btn-confirm-delete-ok');
+    const cancelBtn = $('#btn-confirm-delete-cancel');
+    const dlg = $('#dlg-confirm-delete');
+
+    msgEl.innerHTML = `确定删除项目 "<strong>${escapeHtml(proj.name)}</strong>" 吗？<br>这不会删除本地文件。`;
+    okBtn.disabled = false;
+    okBtn.textContent = '删除';
+
+    const cleanup = () => {
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      dlg.close();
+    };
+
+    cancelBtn.onclick = cleanup;
+    okBtn.onclick = async () => {
+      okBtn.disabled = true;
+      okBtn.textContent = '删除中…';
       try {
         await api(`/api/projects/${state.current}`, { method: 'DELETE' });
         state.current = null;
+        cleanup();
         await loadProjects();
       } catch (err) {
-        alert('删除项目失败: ' + err.message);
+        okBtn.disabled = false;
+        okBtn.textContent = '删除';
+        msgEl.innerHTML = `<span style="color:var(--danger)">删除失败：${escapeHtml(err.message)}</span>`;
       }
-    })();
+    };
+
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
   }
 });
 
