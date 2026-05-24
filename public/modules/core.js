@@ -29,6 +29,7 @@ export const state = {
   // git
   gitRepos: [],
   gitFileStatus: {},   // path -> 'M'|'A'|'D'|'?'|'R'|'U'
+  collapsedRepos: new Set(),  // set of repo paths that are collapsed in the git status view
   // Chats are keyed by *taskId* (uuid v4 issued by the backend TaskManager).
   // The frontend treats the taskId as the only identity it ever sees;
   // adapter sessionId (Claude SDK session_id, Kimi `kimi -r <id>`, ...) is
@@ -39,8 +40,14 @@ export const state = {
   // available historical sessions on disk (loaded from /sessions endpoint).
   // Each entry may carry `taskId` if a hot task is already bound to it.
   availableSessions: [],
+  sessionOffset: 0,
+  sessionHasMore: false,
+  sessionLoading: false,
   // thinking: expanded by default; saved in localStorage globally
   thinkingOpen: (() => { try { return localStorage.getItem('web-vibe:thinking-open') !== '0'; } catch { return true; } })(),
+  // Environment variable presets
+  currentEnvPreset: '',
+  envPresets: {},        // id -> { name, vars }
   // restoring flag to prevent persisting during snapshot restore
   restoring: false,
 };
@@ -52,8 +59,9 @@ export async function api(path, opts = {}) {
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   if (!r.ok) {
+    const text = await r.text();
     let msg;
-    try { msg = (await r.json()).error; } catch { msg = await r.text(); }
+    try { msg = JSON.parse(text).error; } catch { msg = text; }
     throw new Error(msg || `HTTP ${r.status}`);
   }
   return r.json();
@@ -87,6 +95,8 @@ export function clamp(n, min, max) { return Math.max(min, Math.min(max, n)); }
 export function storageKey(suffix) {
   return state.current ? `web-vibe:project:${state.current}:${suffix}` : null;
 }
+
+export function gitStateKey() { return storageKey('gitState'); }
 
 export function isAbsolutePath(p) {
   if (!p || typeof p !== 'string') return false;
@@ -145,6 +155,7 @@ export function adapterLabel(id) {
   if (id === 'claude') return 'Claude Code';
   if (id === 'deepseek') return 'DeepSeek TUI';
   if (id === 'kimi') return 'Kimi Code';
+  if (id === 'codex') return 'Codex';
   return id || '';
 }
 
@@ -152,6 +163,7 @@ export function adapterRole(id) {
   if (id === 'claude') return 'Claude';
   if (id === 'deepseek') return 'DeepSeek';
   if (id === 'kimi') return 'Kimi';
+  if (id === 'codex') return 'Codex';
   return 'AI';
 }
 
@@ -159,5 +171,6 @@ export function adapterBadge(id) {
   if (id === 'claude') return '<span class="adapter-badge claude">C</span>';
   if (id === 'deepseek') return '<span class="adapter-badge deepseek">D</span>';
   if (id === 'kimi') return '<span class="adapter-badge kimi">K</span>';
+  if (id === 'codex') return '<span class="adapter-badge codex">X</span>';
   return '';
 }

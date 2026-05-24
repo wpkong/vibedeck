@@ -11,9 +11,11 @@ import './modules/markdown.js';
 import './modules/chats.js';
 import './modules/persistence.js';
 import './modules/plans.js';
+import './modules/logs.js';
 import './modules/balance.js';
-import './modules/styles.js';
+import './modules/themes.js';
 import './modules/functions.js';
+import './modules/env-presets.js';
 
 // Prevent viewport scroll on mobile (iOS Safari ignores overflow:hidden on body).
 // Only prevent default when the touch target is NOT inside a scrollable container

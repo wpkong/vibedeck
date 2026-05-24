@@ -1,14 +1,9 @@
 import { $, $$, state, activeChat, adapterLabel, clamp } from './core.js';
 import { setPageTitle } from './chats.js';
 import {
-  populateStyleSelector,
-  applyStyle,
-  saveCurrentAsStyle,
-  deleteStyle,
-  updateDeleteButton,
-  getActiveStyleId,
-  findStyle,
-} from './styles.js';
+  populateThemeSelector,
+  applyTheme,
+} from './themes.js';
 
 export function setActive(panel) {
   document.body.dataset.active = panel;
@@ -75,14 +70,19 @@ export function updateProviderUI() {
   const s = activeChat();
   const label = $('#provider-label');
   const usageEl = $('#context-usage');
+  const newChatBtn = $('#btn-new-chat');
   if (!label) return;
+  const adapter = s?.adapter || state.currentAdapter || 'claude';
+  if (newChatBtn) {
+    newChatBtn.className = `btn-${adapter}`;
+  }
   if (!s) {
     label.textContent = '';
     label.title = '';
     if (usageEl) usageEl.textContent = '';
     return;
   }
-  const name = adapterLabel(s.adapter || state.currentAdapter);
+  const name = adapterLabel(adapter);
   label.textContent = name;
   label.title = `当前: ${name}`;
   if (usageEl) {
@@ -124,7 +124,10 @@ function isThemeLight(mode) {
 export function applyThemeMode(mode, persist = true) {
   if (!THEME_MODES.includes(mode)) mode = 'auto';
   themeMode = mode;
-  document.body.classList.toggle('light', isThemeLight(mode));
+  // Terminal style is dark-only — never add light class.
+  if (!document.body.classList.contains('terminal-style')) {
+    document.body.classList.toggle('light', isThemeLight(mode));
+  }
   if (persist) {
     try { localStorage.setItem(THEME_STORAGE_KEY, mode); } catch {}
   }
@@ -136,9 +139,24 @@ export function applyThemeMode(mode, persist = true) {
 
 // ---- theme mode buttons (settings panel) ----
 export function updateThemeModeButtons() {
+  const terminalActive = document.body.classList.contains('terminal-style');
+  const group = document.querySelector('.theme-mode-group');
   $$('.theme-mode-group .theme-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.theme === themeMode);
+    btn.classList.toggle('active', !terminalActive && btn.dataset.theme === themeMode);
+    btn.disabled = terminalActive;
   });
+  // Show / hide the "controlled by style" hint.
+  let hint = group.querySelector('.theme-disabled-hint');
+  if (terminalActive) {
+    if (!hint) {
+      hint = document.createElement('span');
+      hint.className = 'theme-disabled-hint';
+      hint.textContent = '(由主题控制)';
+      group.appendChild(hint);
+    }
+  } else if (hint) {
+    hint.remove();
+  }
 }
 
 (function initTheme() {
@@ -158,6 +176,8 @@ export function updateThemeModeButtons() {
 
 $$('.theme-mode-group .theme-btn').forEach((btn) => {
   btn.addEventListener('click', (e) => {
+    // Terminal style is dark-only; ignore theme toggle clicks.
+    if (document.body.classList.contains('terminal-style')) return;
     e.stopPropagation();
     const m = btn.dataset.theme;
     if (THEME_MODES.includes(m)) applyThemeMode(m);
@@ -165,41 +185,40 @@ $$('.theme-mode-group .theme-btn').forEach((btn) => {
 });
 
 // ---- settings panel ----
-const FONT_SIZE = {
-  chat: 14,
-  code: 12,
-  min: 10,
-  max: 24,
-};
+/** Scale factors for all three font-size axes (range 0.2–4.0, step 0.1). */
+const FONT_SCALE = { chat: 1.0, code: 1.0, ui: 1.0, min: 0.2, max: 4.0 };
 
-function applyFontSize(target, size) {
+function applyFontSize(target, scale) {
   if (target === 'chat') {
-    document.documentElement.style.setProperty('--chat-font-size', size + 'px');
+    document.documentElement.style.setProperty('--chat-font-scale', scale);
   } else if (target === 'code') {
-    document.documentElement.style.setProperty('--code-font-size', size + 'px');
+    document.documentElement.style.setProperty('--code-font-scale', scale);
+  } else if (target === 'ui') {
+    document.documentElement.style.setProperty('--ui-font-scale', scale);
   }
 }
 
 function updateFontSizeDisplay(target) {
   const display = $(`#${target}-font-size-display`);
-  if (display) display.textContent = FONT_SIZE[target];
+  if (display) display.textContent = FONT_SCALE[target].toFixed(1);
 }
 
 function persistFontSizes() {
   try {
-    localStorage.setItem('web-vibe:font-sizes', JSON.stringify({ chat: FONT_SIZE.chat, code: FONT_SIZE.code }));
+    localStorage.setItem('web-vibe:font-sizes', JSON.stringify({ chat: FONT_SCALE.chat, code: FONT_SCALE.code, ui: FONT_SCALE.ui }));
   } catch {}
 }
 
-/** Read font sizes from computed styles and sync FONT_SIZE + display. */
+/** Read font scales from computed styles and sync FONT_SCALE + display. */
 function syncFontSizeFromDOM() {
   const styles = getComputedStyle(document.documentElement);
-  const chatSz = parseInt(styles.getPropertyValue('--chat-font-size').trim(), 10);
-  const codeSz = parseInt(styles.getPropertyValue('--code-font-size').trim(), 10);
-  if (!isNaN(chatSz)) FONT_SIZE.chat = clamp(chatSz, FONT_SIZE.min, FONT_SIZE.max);
-  if (!isNaN(codeSz)) FONT_SIZE.code = clamp(codeSz, FONT_SIZE.min, FONT_SIZE.max);
+  for (const k of ['chat', 'code', 'ui']) {
+    const v = parseFloat(styles.getPropertyValue(`--${k}-font-scale`).trim());
+    if (!isNaN(v)) FONT_SCALE[k] = clamp(v, FONT_SCALE.min, FONT_SCALE.max);
+  }
   updateFontSizeDisplay('chat');
   updateFontSizeDisplay('code');
+  updateFontSizeDisplay('ui');
 }
 
 (function initFontSizes() {
@@ -207,14 +226,29 @@ function syncFontSizeFromDOM() {
     const saved = localStorage.getItem('web-vibe:font-sizes');
     if (saved) {
       const parsed = JSON.parse(saved);
-      if (parsed.chat != null) FONT_SIZE.chat = clamp(parsed.chat, FONT_SIZE.min, FONT_SIZE.max);
-      if (parsed.code != null) FONT_SIZE.code = clamp(parsed.code, FONT_SIZE.min, FONT_SIZE.max);
+      // Backward compat: old format stored px values (e.g. chat:14);
+      // values > 2 are old px → divide by base size to get scale.
+      if (parsed.chat != null) {
+        const v = Number(parsed.chat);
+        FONT_SCALE.chat = clamp(v > 2 ? v / 14 : v, FONT_SCALE.min, FONT_SCALE.max);
+      }
+      if (parsed.code != null) {
+        const v = Number(parsed.code);
+        FONT_SCALE.code = clamp(v > 2 ? v / 12 : v, FONT_SCALE.min, FONT_SCALE.max);
+      }
+      // Old key was 'uiScale'; new key is 'ui'.
+      const uiOld = parsed.uiScale ?? parsed.ui;
+      if (uiOld != null) {
+        FONT_SCALE.ui = clamp(Number(uiOld), FONT_SCALE.min, FONT_SCALE.max);
+      }
     }
   } catch {}
-  applyFontSize('chat', FONT_SIZE.chat);
-  applyFontSize('code', FONT_SIZE.code);
+  applyFontSize('chat', FONT_SCALE.chat);
+  applyFontSize('code', FONT_SCALE.code);
+  applyFontSize('ui', FONT_SCALE.ui);
   updateFontSizeDisplay('chat');
   updateFontSizeDisplay('code');
+  updateFontSizeDisplay('ui');
 })();
 
 export function toggleSettingsPanel(show) {
@@ -225,7 +259,9 @@ export function toggleSettingsPanel(show) {
     panel.hidden = !show;
   }
   if (!panel.hidden) {
-    populateStyleSelector();
+    populateThemeSelector();
+    // Re-check theme buttons — terminal style may have disabled them.
+    updateThemeModeButtons();
     // Sync font size displays with computed values (a style may have changed them).
     syncFontSizeFromDOM();
   }
@@ -252,44 +288,20 @@ document.addEventListener('click', (e) => {
 $$('#settings-panel .font-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const target = btn.dataset.target;
-    const delta = parseInt(btn.dataset.delta, 10);
+    const delta = parseFloat(btn.dataset.delta);
     if (!target || isNaN(delta)) return;
-    FONT_SIZE[target] = clamp(FONT_SIZE[target] + delta, FONT_SIZE.min, FONT_SIZE.max);
-    applyFontSize(target, FONT_SIZE[target]);
+    FONT_SCALE[target] = clamp(FONT_SCALE[target] + delta, FONT_SCALE.min, FONT_SCALE.max);
+    applyFontSize(target, FONT_SCALE[target]);
     updateFontSizeDisplay(target);
     persistFontSizes();
   });
 });
 
 // ---- style selector & save/delete buttons ----
-const styleSelect = $('#setting-style-select');
+const styleSelect = $('#setting-theme-select');
 if (styleSelect) {
   styleSelect.addEventListener('change', () => {
-    applyStyle(styleSelect.value);
-    updateDeleteButton(styleSelect.value);
-  });
-}
-
-const btnStyleSave = $('#btn-style-save');
-if (btnStyleSave) {
-  btnStyleSave.addEventListener('click', async () => {
-    // Simple inline prompt — avoid heavy dialog lib.
-    const name = prompt('请输入样式名称：');
-    if (!name || !name.trim()) return;
-    saveCurrentAsStyle(name.trim());
-    populateStyleSelector();
-  });
-}
-
-const btnStyleDelete = $('#btn-style-delete');
-if (btnStyleDelete) {
-  btnStyleDelete.addEventListener('click', () => {
-    const id = getActiveStyleId();
-    const style = findStyle(id);
-    if (!style || style.builtin) return;
-    if (!confirm(`确定要删除样式「${style.name}」吗？`)) return;
-    deleteStyle(id);
-    populateStyleSelector();
+    applyTheme(styleSelect.value);
   });
 }
 

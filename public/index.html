@@ -40,8 +40,8 @@
         <button id="btn-functions" class="icon-btn" aria-label="功能" title="功能">⚡</button>
         <div id="functions-menu" class="project-menu" hidden></div>
       </div>
-      <button id="btn-settings" class="icon-btn" aria-label="设置" title="设置">⚙️</button>
       <button id="btn-balance" class="icon-btn" aria-label="API 余额" title="API 余额">💰</button>
+      <button id="btn-settings" class="icon-btn" aria-label="设置" title="设置">⚙️</button>
     </div>
   </header>
 
@@ -94,10 +94,16 @@
               <h3>对话</h3>
               <div class="session-head-right">
                 <select id="adapter-select" class="adapter-select" aria-label="AI 提供商" title="选择 AI 提供商"></select>
+                <select id="env-preset-select" class="env-preset-select" aria-label="环境变量预设" title="选择环境变量预设">
+                  <option value="">Default</option>
+                </select>
                 <button id="btn-new-chat" class="btn-claude">+ 新对话</button>
               </div>
             </div>
             <ul id="session-list-items"></ul>
+            <div id="session-load-more" class="session-load-more" hidden>
+              <button id="btn-load-more-sessions" class="btn-load-more">加载更多…</button>
+            </div>
           </div>
 
           <div id="chat-active" class="chat-active" hidden>
@@ -128,7 +134,14 @@
                   <span id="provider-label" class="provider-label"></span>
                 </div>
                 <div class="chat-actions-right">
-                  <button type="button" id="btn-plans" class="icon-btn-sm" title="计划预览">📋</button>
+                  <div class="more-menu-wrap">
+                    <button type="button" id="btn-more" class="icon-btn-sm" title="更多">⋯</button>
+                    <div id="more-menu" class="more-menu" hidden>
+                      <button class="more-menu-item" data-action="plans">📋 计划预览</button>
+                      <button class="more-menu-item" data-action="todos">✅ TODO</button>
+                      <button class="more-menu-item" data-action="logs">📄 日志</button>
+                    </div>
+                  </div>
                   <button type="button" id="btn-reconnect" class="icon-btn-sm" title="重连">↻</button>
                   <button type="button" id="btn-abort" class="icon-btn-sm" disabled title="停止">⏹</button>
                   <button type="submit" id="btn-send" class="icon-btn-sm primary-icon" title="发送">➤</button>
@@ -184,6 +197,30 @@
     </div>
   </div>
 
+  <!-- TODOs panel -->
+  <div id="todos-panel" class="todos-panel" hidden>
+    <div class="todos-head">
+      <span>TODO</span>
+      <button type="button" id="btn-todos-close" class="icon-btn-sm" title="关闭">×</button>
+    </div>
+    <div class="todos-body">
+      <div id="todos-content" class="todos-content"></div>
+    </div>
+  </div>
+
+  <!-- Logs panel -->
+  <div id="logs-panel" class="logs-panel" hidden>
+    <div class="logs-head">
+      <span>日志</span>
+      <span id="logs-date" class="logs-date"></span>
+      <button type="button" id="btn-logs-refresh" class="icon-btn-sm" title="刷新">↻</button>
+      <button type="button" id="btn-logs-close" class="icon-btn-sm" title="关闭">×</button>
+    </div>
+    <div class="logs-body">
+      <div id="logs-content" class="logs-content"></div>
+    </div>
+  </div>
+
   <!-- Settings panel -->
   <div id="settings-panel" class="settings-panel" hidden>
     <div class="settings-head">
@@ -192,22 +229,18 @@
     </div>
     <div class="settings-body">
       <div class="setting-row">
-        <label>主题</label>
-        <div class="setting-control theme-mode-group" role="group" aria-label="主题模式">
+        <label>色彩</label>
+        <div class="setting-control theme-mode-group" role="group" aria-label="色彩模式">
           <button type="button" class="theme-btn" data-theme="auto" title="跟随系统">🌓</button>
           <button type="button" class="theme-btn" data-theme="light" title="浅色">☀️</button>
           <button type="button" class="theme-btn" data-theme="dark" title="深色">🌙</button>
         </div>
       </div>
       <div class="setting-row">
-        <label>样式</label>
+        <label>主题</label>
         <div class="setting-control">
-          <select id="setting-style-select"></select>
+          <select id="setting-theme-select"></select>
         </div>
-      </div>
-      <div class="setting-row style-actions">
-        <button id="btn-style-save" class="sm-btn">保存当前样式</button>
-        <button id="btn-style-delete" class="sm-btn danger-btn" disabled>删除</button>
       </div>
       <div class="setting-row">
         <label>页面标题</label>
@@ -225,19 +258,33 @@
         </div>
       </div>
       <div class="setting-row">
+        <label>系统字体大小</label>
+        <div class="setting-control">
+          <button class="font-btn" data-target="ui" data-delta="-0.1">−</button>
+          <span id="ui-font-size-display" class="font-size-display">1.0</span>
+          <button class="font-btn" data-target="ui" data-delta="0.1">+</button>
+        </div>
+      </div>
+      <div class="setting-row">
         <label>聊天字体大小</label>
         <div class="setting-control">
-          <button class="font-btn" data-target="chat" data-delta="-1">−</button>
-          <span id="chat-font-size-display" class="font-size-display">14</span>
-          <button class="font-btn" data-target="chat" data-delta="1">+</button>
+          <button class="font-btn" data-target="chat" data-delta="-0.1">−</button>
+          <span id="chat-font-size-display" class="font-size-display">1.0</span>
+          <button class="font-btn" data-target="chat" data-delta="0.1">+</button>
         </div>
       </div>
       <div class="setting-row">
         <label>代码字体大小</label>
         <div class="setting-control">
-          <button class="font-btn" data-target="code" data-delta="-1">−</button>
-          <span id="code-font-size-display" class="font-size-display">12</span>
-          <button class="font-btn" data-target="code" data-delta="1">+</button>
+          <button class="font-btn" data-target="code" data-delta="-0.1">−</button>
+          <span id="code-font-size-display" class="font-size-display">1.0</span>
+          <button class="font-btn" data-target="code" data-delta="0.1">+</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <label>环境变量预设</label>
+        <div class="setting-control">
+          <button id="btn-settings-env-presets" class="sm-btn">管理预设…</button>
         </div>
       </div>
     </div>
@@ -347,6 +394,51 @@
       <div class="dialog-actions">
         <button value="cancel" class="ghost" formnovalidate>取消</button>
         <button value="ok" class="primary">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-confirm-delete">
+    <div class="confirm-dialog-content">
+      <h3>删除项目</h3>
+      <p id="confirm-delete-msg">确定删除该项目吗？</p>
+      <div class="dialog-actions">
+        <button id="btn-confirm-delete-cancel" class="ghost">取消</button>
+        <button id="btn-confirm-delete-ok" class="danger">删除</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-env-presets">
+    <div class="env-presets-dialog">
+      <h3>环境变量预设</h3>
+      <div class="env-presets-list" id="env-presets-list">
+        <!-- Rendered by JS -->
+      </div>
+      <div class="dialog-actions">
+        <button id="btn-env-preset-add">+ 添加预设</button>
+        <button id="btn-env-presets-close">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-env-preset-edit">
+    <form id="form-env-preset-edit">
+      <h3 id="env-preset-edit-title">编辑预设</h3>
+      <label>名称
+        <input type="text" id="env-preset-edit-name" required placeholder="我的预设" />
+      </label>
+      <div class="env-parse-group">
+        <textarea id="env-parse-input" rows="3" placeholder="粘贴 KEY=VALUE 自动解析&#10;例如: KEY1=val1;KEY2=val2&#10;或每行一个 KEY=VALUE"></textarea>
+        <button type="button" id="btn-env-parse" class="sm-btn">解析填充</button>
+      </div>
+      <div class="env-var-list" id="env-var-list">
+        <!-- Key-value rows, added by JS -->
+      </div>
+      <button type="button" id="btn-env-var-add-row" class="sm-btn">+ 添加变量</button>
+      <div class="dialog-actions">
+        <button type="button" id="btn-env-preset-edit-cancel">取消</button>
+        <button type="button" id="btn-env-preset-edit-save">保存</button>
       </div>
     </form>
   </dialog>
