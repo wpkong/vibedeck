@@ -8,7 +8,7 @@
 //   { type: 'attach', taskId }
 //        Attach this socket to an existing task. Server replies with
 //        `task_attached` then replays the task's eventBuffer.
-//   { type: 'create', projectId, adapter, sessionId?, permissionMode? }
+//   { type: 'create', projectId, adapter, sessionId?, permissionMode?, envPresetName?, envVars? }
 //        Create a new task (optionally bound to an existing adapter
 //        sessionId for "open historical conversation"), then attach.
 //   { type: 'detach' }              Detach without closing the socket.
@@ -26,7 +26,7 @@
 //
 // Server → Client messages:
 //   { type: 'hello' }
-//   { type: 'task_attached', taskId, sessionId, adapter, busy, title }
+//   { type: 'task_attached', taskId, sessionId, adapter, busy, title, envPresetName? }
 //   ... then the buffered events (each tagged with taskId), then live events.
 //   { type: 'task_meta', taskId, sessionId?, title? }   on rolling updates
 //   { type: 'detached', taskId }                        on detach
@@ -39,6 +39,8 @@ import { WebSocketServer } from 'ws';
 import { getProject } from '../config.js';
 import { addClient, removeClient } from '../watcher.js';
 import { createTask, getTask, findTaskBySessionId } from '../tasks/manager.js';
+import { getSessionEnvMeta } from '../tasks/session-meta.js';
+import { info, warn, debug } from '../util/logger.js';
 
 export function attachChatWS(server, opts = {}) {
   // noServer: true to avoid conflict when multiple WebSocketServer instances
@@ -63,6 +65,8 @@ export function attachChatWS(server, opts = {}) {
     let watchedProjectId = null;
     // Sink we registered with the task — kept around so we can detach cleanly.
     let sink = null;
+    let _clientId = `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    info('chat-ws', 'client connected', { clientId: _clientId });
 
     function safeSend(payload) {
       if (ws.readyState !== ws.OPEN) return;
@@ -73,6 +77,7 @@ export function attachChatWS(server, opts = {}) {
       detachFromTask();
 
       task = t;
+      info('chat-ws', 'attachToTask', { clientId: _clientId, taskId: t.id, sessionId: t.sessionId, adapter: t.adapterId, busy: t.busy, attachedClients: t.sinks.size });
       if (watchedProjectId !== t.projectId) {
         if (watchedProjectId) removeClient(watchedProjectId, ws);
         addClient(t.projectId, ws);
@@ -80,8 +85,9 @@ export function attachChatWS(server, opts = {}) {
       }
       sink = (evt) => safeSend(evt);
 
-      // Send the attached marker first, then replay everything we have so far,
-      // *then* hook the live sink so live events arrive after the replay.
+      // Send the attached marker first, then hook the live sink so no events
+      // are missed, then replay the buffer. Node.js is single-threaded, so
+      // no adapter event can be ingested between attach() and replayInto().
       safeSend({
         type: 'task_attached',
         taskId: t.id,
@@ -92,14 +98,16 @@ export function attachChatWS(server, opts = {}) {
         title: t.title,
         planState: t.planState,
         queue: t._queueSnapshot(),
+        envPresetName: t.envPresetName,
       });
-      t.replayInto(sink);
       t.attach(sink);
+      t.replayInto(sink);
     }
 
     function detachFromTask() {
       if (!task) return;
       const detachedId = task.id;
+      info('chat-ws', 'detachFromTask', { clientId: _clientId, taskId: detachedId, attachedClientsBefore: task.sinks.size });
       if (sink) {
         try { task.detach(sink); } catch {}
       }
@@ -129,18 +137,36 @@ export function attachChatWS(server, opts = {}) {
         if (!project) { safeSend({ type: 'error', message: 'project not found' }); return; }
         const adapterId = msg.adapter || project.adapter || 'claude';
         const sessionId = msg.sessionId || null;
+        let envPresetName = msg.envPresetName || null;
+        let envVars = msg.envVars || null;
+
+        // Restore env from session meta if reopening a cold session without explicit env
+        if (sessionId && !envVars) {
+          const meta = getSessionEnvMeta(adapterId, sessionId);
+          if (meta) {
+            envPresetName = meta.envPresetName;
+            envVars = meta.envVars;
+          }
+        }
+
+        debug('chat-ws', 'create task request', { clientId: _clientId, projectId: msg.projectId, adapterId, sessionId, permissionMode: msg.permissionMode, envPresetName, envVarsKeys: envVars ? Object.keys(envVars) : null });
 
         // If a sessionId is supplied and a task already binds it, reuse —
         // otherwise we'd dup hot tasks every time someone reopened history.
         let t = sessionId ? findTaskBySessionId(project.id, adapterId, sessionId) : null;
-        if (!t) {
+        if (t) {
+          info('chat-ws', 'reusing existing task for session', { clientId: _clientId, taskId: t.id, sessionId });
+        } else {
           try {
             t = createTask({
               projectId: project.id,
               adapterId,
               sessionId,
               permissionMode: msg.permissionMode || null,
+              envPresetName,
+              envVars,
             });
+            info('chat-ws', 'task created', { clientId: _clientId, taskId: t.id, adapterId, sessionId, envPresetName });
           } catch (e) {
             safeSend({ type: 'error', message: e.message });
             return;
@@ -161,6 +187,7 @@ export function attachChatWS(server, opts = {}) {
       }
 
       if (msg.type === 'abort') {
+        info('chat-ws', 'abort requested', { clientId: _clientId, taskId: task.id });
         try { task.abort(); } catch {}
         return;
       }
@@ -207,7 +234,7 @@ export function attachChatWS(server, opts = {}) {
         const text = msg.text;
         if (!text || !text.trim()) { safeSend({ type: 'error', message: 'empty message' }); return; }
         const item = task.enqueueMessage(text);
-        if (item) safeSend({ type: 'queued', item, taskId: task.id });
+        if (item) safeSend({ type: 'queue_updated', queue: task._queueSnapshot(), taskId: task.id });
         return;
       }
 
@@ -229,9 +256,18 @@ export function attachChatWS(server, opts = {}) {
         return;
       }
 
+      if (msg.type === 'set_permission') {
+        const mode = msg.mode;
+        if (!mode) { safeSend({ type: 'error', message: 'missing permission mode' }); return; }
+        task.setPermissionMode(mode);
+        info('chat-ws', 'permission mode updated', { clientId: _clientId, taskId: task.id, mode });
+        return;
+      }
+
       if (msg.type === 'send') {
         const text = msg.text;
         if (!text || !text.trim()) { safeSend({ type: 'error', message: 'empty message' }); return; }
+        info('chat-ws', 'send requested', { clientId: _clientId, taskId: task.id, textLength: text.length, busy: task.busy });
         // Capture the task id at send-time so a detach mid-turn doesn't crash us.
         const startedTask = task;
         try {
@@ -240,7 +276,7 @@ export function attachChatWS(server, opts = {}) {
           if (e?.code === 'TURN_BUSY') {
             // Auto-enqueue: task is busy, queue the message instead of erroring.
             const item = startedTask.enqueueMessage(text);
-            if (item) safeSend({ type: 'queued', item, taskId: startedTask.id });
+            if (item) safeSend({ type: 'queue_updated', queue: startedTask._queueSnapshot(), taskId: startedTask.id });
             else safeSend({ type: 'error', message: 'turn in progress' });
           } else if (e?.code === 'PLAN_PENDING') {
             safeSend({ type: 'error', message: 'plan pending approval — approve or reject before sending' });
@@ -257,6 +293,7 @@ export function attachChatWS(server, opts = {}) {
 
     ws.on('close', () => {
       // Detach but DO NOT abort — other viewers (or a reconnect) keep the turn.
+      info('chat-ws', 'client disconnected', { clientId: _clientId, hadTask: !!task, taskId: task?.id });
       if (task && sink) {
         try { task.detach(sink); } catch {}
       }

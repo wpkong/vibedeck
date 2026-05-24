@@ -12,8 +12,11 @@ import plans, { taskPlansRouter } from './routes/plans.js';
 import deepseek from './routes/deepseek.js';
 import kimi from './routes/kimi.js';
 import functions from './routes/functions.js';
+import envPresets from './routes/env-presets.js';
 import agentOutput from './routes/agent-output.js';
+import logs from './routes/logs.js';
 import proxy, { pathProxyMiddleware, handleLegacyUrlParam, attachProxyWS } from './routes/proxy.js';
+import themes from './routes/themes.js';
 import { projectsRouter as tasksOnProjects, byIdRouter as tasksById } from './routes/tasks.js';
 import { attachChatWS } from './routes/chat.js';
 import { loadConfig, getProject } from './config.js';
@@ -53,10 +56,13 @@ export function createApp() {
   app.use('/api/tasks', tasksById);
   app.use('/api/tasks', taskPlansRouter);
   app.use('/api/fs', filesystem);
+  app.use('/api/env-presets', envPresets);
   app.use('/api/plans', plans);
   app.use('/api/deepseek', deepseek);
   app.use('/api/kimi', kimi);
   app.use('/api/projects/:id/functions', functions);
+  app.use('/api/logs', logs);
+app.use('/api/themes', themes);
   app.use('/api', agentOutput);
 
   // URL proxy

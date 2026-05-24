@@ -26,6 +26,7 @@ import {
   listTasksByProject,
   findTaskBySessionId,
 } from '../tasks/manager.js';
+import { getSessionEnvMeta } from '../tasks/session-meta.js';
 
 export const projectsRouter = express.Router({ mergeParams: true });
 export const byIdRouter = express.Router();
@@ -46,6 +47,17 @@ projectsRouter.post('/tasks', (req, res) => {
   const adapterId = req.body?.adapter || proj.adapter || 'claude';
   const sessionId = req.body?.sessionId || null;
   const permissionMode = req.body?.permissionMode || null;
+  let envPresetName = req.body?.envPresetName || null;
+  let envVars = req.body?.envVars || null;
+
+  // Restore env from session meta if reopening a cold session without explicit env
+  if (sessionId && !envVars) {
+    const meta = getSessionEnvMeta(adapterId, sessionId);
+    if (meta) {
+      envPresetName = meta.envPresetName;
+      envVars = meta.envVars;
+    }
+  }
 
   // If a sessionId was supplied (historical-conversation case) and a task is
   // already bound to it, reuse instead of creating a duplicate.
@@ -60,6 +72,8 @@ projectsRouter.post('/tasks', (req, res) => {
       adapterId,
       sessionId,
       permissionMode,
+      envPresetName,
+      envVars,
     });
     res.json(task.toMeta());
   } catch (e) {

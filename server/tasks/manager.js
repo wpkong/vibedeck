@@ -21,6 +21,8 @@
 import { randomUUID } from 'node:crypto';
 import { createAdapter } from '../adapters/index.js';
 import { loadTaskSnapshots, saveTaskSnapshots } from './store.js';
+import { setSessionEnvMeta } from './session-meta.js';
+import { info, warn, debug } from '../util/logger.js';
 
 // Cap on per-task buffer to avoid unbounded memory growth. Older events drop
 // off the front. `/api/projects/:id/history` is the system of record for
@@ -51,6 +53,8 @@ export class Task {
     permissionMode = null,
     createdAt = Date.now(),
     lastActiveAt = Date.now(),
+    envPresetName = null,
+    envVars = null,
   }) {
     this.id = id;
     this.projectId = projectId;
@@ -61,9 +65,12 @@ export class Task {
     this.permissionMode = permissionMode;
     this.createdAt = createdAt;
     this.lastActiveAt = lastActiveAt;
+    this.envPresetName = envPresetName;
+    this.envVars = envVars;
 
     this.adapter = null;
     this.eventBuffer = [];
+    this._bufferChars = 0;
     this.sinks = new Set();
     this.busy = false;
     // Subscribed at most once per adapter instance:
@@ -93,11 +100,18 @@ export class Task {
    *  attach/send/turn-start so that a reconnect or quick follow-up keeps it alive. */
   _maybeScheduleGc() {
     this._cancelGc();
-    if (this.busy || this.sinks.size > 0) return;
+    if (this.busy || this.sinks.size > 0) {
+      debug('task', 'GC skipped', { taskId: this.id, busy: this.busy, sinks: this.sinks.size });
+      return;
+    }
+    debug('task', 'GC scheduled', { taskId: this.id, delayMs: TASK_GC_IDLE_MS });
     this._gcTimer = setTimeout(() => {
       // Double-check conditions at fire time — things may have changed.
       if (!this.busy && this.sinks.size === 0) {
+        info('task', 'GC firing', { taskId: this.id, busy: this.busy, sinks: this.sinks.size });
         deleteTask(this.id);
+      } else {
+        debug('task', 'GC cancelled at fire time', { taskId: this.id, busy: this.busy, sinks: this.sinks.size });
       }
     }, TASK_GC_IDLE_MS);
   }
@@ -107,6 +121,19 @@ export class Task {
       clearTimeout(this._gcTimer);
       this._gcTimer = null;
     }
+  }
+
+  /** Update the permission mode for this task and its adapter (if already created).
+   *  Called when the user changes the permission dropdown mid-conversation. */
+  setPermissionMode(mode) {
+    if (!mode) return;
+    this.permissionMode = mode;
+    // Propagate to the adapter so the next send() uses the new mode.
+    // Task-level "plan" is handled by Task itself — don't pass it to the adapter/SDK.
+    if (this.adapter) {
+      this.adapter.permissionMode = mode === 'plan' ? 'default' : mode;
+    }
+    _scheduleSave();
   }
 
   /** Record a plan file discovered during this task's session. */
@@ -124,10 +151,16 @@ export class Task {
   ensureAdapter() {
     if (this.adapter) return this.adapter;
     if (!this.project) throw new Error(`task ${this.id} has no project record`);
+    // Task-level plan mode is handled by Task itself (two-phase prompt).
+    // Don't let the adapter / SDK also enter plan mode, which would conflict.
+    const adapterPermission = this.permissionMode === 'plan' ? 'default' : this.permissionMode;
+    // Expand $VAR references in env vars against process.env before passing to adapter
+    const expandedEnv = expandEnvVars(this.envVars);
     this.adapter = createAdapter(this.adapterId, {
       projectPath: this.project.path,
       sessionId: this.sessionId,
-      permissionMode: this.permissionMode || this.project.permissionMode || 'acceptEdits',
+      permissionMode: adapterPermission || this.project.permissionMode || 'acceptEdits',
+      env: expandedEnv || undefined,
     });
     this._adapterSink = (evt) => this._ingest(evt);
     this.adapter.addEventSink(this._adapterSink);
@@ -139,6 +172,12 @@ export class Task {
     // Track sessionId rolling forward (Claude SDK assigns it mid-turn).
     if (evt && evt.sessionId && evt.sessionId !== this.sessionId) {
       this.sessionId = evt.sessionId;
+      if (this.envVars) {
+        setSessionEnvMeta(this.adapterId, this.sessionId, {
+          envPresetName: this.envPresetName,
+          envVars: this.envVars,
+        });
+      }
       _scheduleSave();
     }
     if (evt && evt.type === 'ai_title' && typeof evt.title === 'string' && evt.title) {
@@ -175,6 +214,8 @@ export class Task {
     // Tag every event with our taskId so the frontend never has to guess
     // which task it belongs to (helps multi-task multi-tab sanity-checking).
     const tagged = (evt && typeof evt === 'object') ? { ...evt, taskId: this.id } : evt;
+    const serialized = JSON.stringify(tagged);
+    this._bufferChars += serialized.length;
 
     this.eventBuffer.push(tagged);
     this._trimBuffer();
@@ -186,22 +227,23 @@ export class Task {
   _trimBuffer() {
     // Trim by event count first
     if (this.eventBuffer.length > MAX_BUFFER_EVENTS) {
-      this.eventBuffer.splice(0, this.eventBuffer.length - MAX_BUFFER_EVENTS);
-    }
-    // Then trim by total serialized size
-    let chars = 0;
-    for (let i = this.eventBuffer.length - 1; i >= 0; i--) {
-      chars += JSON.stringify(this.eventBuffer[i]).length;
-      if (chars > MAX_BUFFER_CHARS) {
-        this.eventBuffer.splice(0, i + 1);
-        break;
+      const dropped = this.eventBuffer.splice(0, this.eventBuffer.length - MAX_BUFFER_EVENTS);
+      for (const e of dropped) {
+        this._bufferChars -= JSON.stringify(e).length;
       }
     }
+    // Then trim by total serialized size
+    while (this._bufferChars > MAX_BUFFER_CHARS && this.eventBuffer.length > 0) {
+      const e = this.eventBuffer.shift();
+      this._bufferChars -= JSON.stringify(e).length;
+    }
+    if (this._bufferChars < 0) this._bufferChars = 0;
   }
 
   attach(sink) {
     this.sinks.add(sink);
     this._cancelGc();
+    info('task', 'sink attached', { taskId: this.id, sinkCount: this.sinks.size, busy: this.busy });
     // Surface the current queue state to the newcomer (task_attached itself
     // already carries this, but a fresh sink should also see it via a regular
     // queue_updated so it can run the same reducer path).
@@ -214,7 +256,9 @@ export class Task {
   }
 
   detach(sink) {
+    const had = this.sinks.has(sink);
     this.sinks.delete(sink);
+    info('task', 'sink detached', { taskId: this.id, sinkCount: this.sinks.size, hadSink: had, busy: this.busy });
     this._maybeScheduleGc();
   }
 
@@ -229,15 +273,16 @@ export class Task {
    *  frontend doesn't render a premature "本轮结束" while the task is still
    *  busy.  We locate the last `user` event in the replay window — everything
    *  before that belongs to an earlier, already-completed turn. */
-  replayInto(sink, limit = 100) {
+  replayInto(sink, limit = 100, upToIndex = null) {
     const buf = this.eventBuffer;
-    const start = Math.max(0, buf.length - limit);
+    const end = upToIndex != null ? Math.min(upToIndex, buf.length) : buf.length;
+    const start = Math.max(0, end - limit);
 
     // Locate the last user event in the replay range.  Events before this
     // point belong to earlier turns and should not reset the frontend's
     // busy state or render turn-end markers.
     let currentTurnStart = -1;
-    for (let i = buf.length - 1; i >= start; i--) {
+    for (let i = end - 1; i >= start; i--) {
       if (buf[i]?.type === 'user') {
         currentTurnStart = i;
         break;
@@ -247,7 +292,7 @@ export class Task {
 
     // Find the last ongoing stream (stream_message_start with no following stop).
     let lastMsgStart = -1;
-    for (let i = buf.length - 1; i >= start; i--) {
+    for (let i = end - 1; i >= start; i--) {
       const t = buf[i]?.type;
       if (t === 'stream_message_stop') break;
       if (t === 'stream_message_start') {
@@ -255,7 +300,18 @@ export class Task {
         break;
       }
     }
-    const ongoing = lastMsgStart !== -1;
+    // If the task is still busy and we can locate the current turn's user event,
+    // treat the stream as ongoing even when stream_message_start was trimmed out
+    // of the replay window (can happen with high-frequency delta streams like
+    // Kimi wire-protocol where every token is a separate ContentPart).
+    let ongoing = lastMsgStart !== -1 || (this.busy && currentTurnStart !== -1);
+    // Fallback: if busy but both starts were trimmed, check whether the replay
+    // window itself contains any turn-end markers. If not, everything in the
+    // window belongs to the current ongoing turn.
+    if (!ongoing && this.busy) {
+      const hasTurnEnd = buf.slice(start, end).some((e) => TURN_END_TYPES.has(e?.type));
+      if (!hasTurnEnd) ongoing = true;
+    }
     const STREAM_TYPES = new Set([
       'stream_message_start',
       'stream_block_start',
@@ -264,7 +320,7 @@ export class Task {
       'stream_message_stop',
       'stream_finalize',
     ]);
-    for (let i = start; i < buf.length; i++) {
+    for (let i = start; i < end; i++) {
       const evt = buf[i];
       if (STREAM_TYPES.has(evt?.type)) {
         // Skip stream events from completed turns.
@@ -332,6 +388,7 @@ export class Task {
     } finally {
       this.busy = false;
       this.planState = 'pending_approval';
+      if (adapter) adapter.permissionMode = savedAdapterMode;
       this.pendingPlan = { originalText: text, planText: result?.finalText || '' };
       this._ingest({
         type: 'plan_preview',
@@ -354,6 +411,7 @@ export class Task {
     this._cancelGc();
     const adapter = this.ensureAdapter();
     this.busy = true;
+    info('task', 'turn started', { taskId: this.id, sessionId: this.sessionId, adapter: this.adapterId, textLength: text.length });
 
     this._ingest({ type: 'user', text, sessionId: this.sessionId });
 
@@ -361,7 +419,9 @@ export class Task {
     let result = null;
     try {
       result = await adapter.send(text);
+      info('task', 'turn completed', { taskId: this.id, sessionId: this.sessionId, durationMs: Date.now() - turnStart, aborted: Boolean(result?.aborted) });
     } catch (e) {
+      warn('task', 'turn error', { taskId: this.id, sessionId: this.sessionId, error: e?.message });
       this._ingest({ type: 'error', message: e.message || String(e), sessionId: this.sessionId });
     } finally {
       this.busy = false;
@@ -445,6 +505,7 @@ Proceed with execution.`;
   }
 
   abort() {
+    info('task', 'abort requested', { taskId: this.id, busy: this.busy, hasAdapter: !!this.adapter });
     if (this.adapter) {
       try { this.adapter.abort(); } catch {}
     }
@@ -575,6 +636,7 @@ Proceed with execution.`;
     this._adapterSink = null;
     this.sinks.clear();
     this.eventBuffer = [];
+    this._bufferChars = 0;
   }
 
   toSnapshot() {
@@ -590,6 +652,8 @@ Proceed with execution.`;
       permissionMode: this.permissionMode,
       createdAt: this.createdAt,
       lastActiveAt: this.lastActiveAt,
+      envPresetName: this.envPresetName,
+      envVars: this.envVars,
       bufferTail,
       messageQueue: this.messageQueue.map((m) => ({ id: m.id, text: m.text, addedAt: m.addedAt })),
       planFiles: [...this.planFiles],
@@ -611,6 +675,7 @@ Proceed with execution.`;
       lastActiveAt: this.lastActiveAt,
       hasAdapter: Boolean(this.adapter),
       attachedClients: this.sinks.size,
+      envPresetName: this.envPresetName,
     };
   }
 }
@@ -646,6 +711,8 @@ export function hydrateFromDisk() {
       permissionMode: s.permissionMode || null,
       createdAt: s.createdAt || Date.now(),
       lastActiveAt: s.lastActiveAt || Date.now(),
+      envPresetName: s.envPresetName || null,
+      envVars: s.envVars || null,
     });
     // Restore persisted buffer tail so re-attaching clients see recent context.
     if (Array.isArray(s.bufferTail)) {
@@ -668,7 +735,33 @@ export function hydrateFromDisk() {
   return tasks.size;
 }
 
-export function createTask({ projectId, adapterId, sessionId = null, permissionMode = null }) {
+/** Expand $VAR / ${VAR} references in preset env values.
+ *  Two-pass: first against process.env (system env), then against the
+ *  already-expanded preset vars themselves (self-referencing). */
+export function expandEnvVars(envVars) {
+  if (!envVars || typeof envVars !== 'object') return envVars;
+
+  function _replace(v, lookup) {
+    if (typeof v !== 'string') return v;
+    return v.replace(/\$(\{)?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (_, brace, name) => {
+      const resolved = lookup[name];
+      return resolved !== undefined ? resolved : (brace ? `\$\{${name}\}` : `$${name}`);
+    });
+  }
+
+  // Pass 1: expand against process.env
+  const out = {};
+  for (const [k, v] of Object.entries(envVars)) {
+    out[k] = _replace(v, process.env);
+  }
+  // Pass 2: expand against self (already-expanded values), but skip circular refs
+  for (const [k, v] of Object.entries(out)) {
+    out[k] = _replace(v, out);
+  }
+  return out;
+}
+
+export function createTask({ projectId, adapterId, sessionId = null, permissionMode = null, envPresetName = null, envVars = null }) {
   const project = projectResolver ? projectResolver(projectId) : null;
   if (!project) throw new Error(`project not found: ${projectId}`);
   const task = new Task({
@@ -678,10 +771,17 @@ export function createTask({ projectId, adapterId, sessionId = null, permissionM
     project,
     sessionId,
     permissionMode,
+    envPresetName,
+    envVars,
   });
   tasks.set(task.id, task);
   task._maybeScheduleGc();
   _scheduleSave();
+  // Persist session env meta if sessionId is already known (e.g. history reopen)
+  if (sessionId && envVars) {
+    setSessionEnvMeta(adapterId, sessionId, { envPresetName, envVars });
+  }
+  info('task', 'created', { taskId: task.id, projectId, adapterId, envPresetName, sessionId: sessionId || null });
   return task;
 }
 
@@ -719,10 +819,11 @@ export function findTaskBySessionId(projectId, adapterId, sessionId) {
 export function deleteTask(id) {
   const task = tasks.get(id);
   if (!task) return false;
+  info('task', 'disposing', { taskId: id, adapterId: task.adapterId, sessionId: task.sessionId || null, reason: 'gc' });
   task.dispose();
   tasks.delete(id);
   _scheduleSave();
-  console.log(`[vibe] task ${id} (${task.adapterId}) gc'd — idle for ${Math.round(TASK_GC_IDLE_MS / 1000)}s, session ${task.sessionId || 'none'}`);
+  info('task', 'deleted', { taskId: id, adapterId: task.adapterId, remainingTasks: tasks.size });
   return true;
 }
 

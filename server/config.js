@@ -47,6 +47,7 @@ const DEFAULT_CONFIG = {
   defaultAdapter: 'claude',
   defaultPermissionMode: 'acceptEdits',
   port: 5174,
+  envPresets: {},
 };
 
 function ensureDir() {
@@ -112,4 +113,26 @@ export function updateProject(id, patch) {
   cfg.projects[idx] = { ...cfg.projects[idx], ...patch, id, path: cfg.projects[idx].path };
   saveConfig(cfg);
   return cfg.projects[idx];
+}
+
+// Environment variable presets
+export function getEnvPresets() {
+  return loadConfig().envPresets || {};
+}
+
+export function upsertEnvPreset(id, { name, vars }) {
+  if (!id || !name) throw new Error('id and name are required');
+  const cfg = loadConfig();
+  if (!cfg.envPresets) cfg.envPresets = {};
+  cfg.envPresets[id] = { name, vars: vars || {} };
+  saveConfig(cfg);
+  return cfg.envPresets[id];
+}
+
+export function deleteEnvPreset(id) {
+  const cfg = loadConfig();
+  if (!cfg.envPresets || !cfg.envPresets[id]) return false;
+  delete cfg.envPresets[id];
+  saveConfig(cfg);
+  return true;
 }
