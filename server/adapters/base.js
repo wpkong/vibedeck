@@ -21,9 +21,10 @@ export class AIAdapter {
   static label = 'Base';
   static available = false;
 
-  constructor({ projectPath, sessionId } = {}) {
+  constructor({ projectPath, sessionId, env } = {}) {
     this.projectPath = projectPath;
     this.sessionId = sessionId || null;
+    this.env = env || null;
     this._sinks = new Set();
     this.busy = false;
   }
@@ -58,4 +59,26 @@ export class AIAdapter {
   }
 
   abort() {}
+
+  /** Expand $VAR / ${VAR} references — two-pass: process.env first, then self. */
+  _expandEnv(envVars) {
+    if (!envVars || typeof envVars !== 'object') return envVars;
+
+    function _replace(v, lookup) {
+      if (typeof v !== 'string') return v;
+      return v.replace(/\$(\{)?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (_, brace, name) => {
+        const resolved = lookup[name];
+        return resolved !== undefined ? resolved : (brace ? '${' + name + '}' : '$' + name);
+      });
+    }
+
+    const out = {};
+    for (const [k, v] of Object.entries(envVars)) {
+      out[k] = _replace(v, process.env);
+    }
+    for (const [k, v] of Object.entries(out)) {
+      out[k] = _replace(v, out);
+    }
+    return out;
+  }
 }

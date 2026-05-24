@@ -5,6 +5,9 @@
 // Tool permissions are handled interactively via canUseTool callback.
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { readFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
 import { join } from 'node:path';
 import { createPatch } from 'diff';
 import { AIAdapter } from './base.js';
@@ -21,6 +24,18 @@ export class ClaudeAdapter extends AIAdapter {
     }
   }
 
+  /** Delete a session file from disk. */
+  static async deleteSession(cwd, sessionId) {
+    const encoded = cwd.replace(/\//g, '-');
+    const dir = path.join(os.homedir(), '.claude', 'projects', encoded);
+    const file = path.join(dir, sessionId + '.jsonl');
+    try {
+      await fsp.unlink(file);
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+  }
+
   constructor(opts) {
     super(opts);
     this.aborted = false;
@@ -31,7 +46,10 @@ export class ClaudeAdapter extends AIAdapter {
     this._toolNameByUseId = new Map();
     this._toolInputByUseId = new Map();
     // 'acceptEdits' | 'plan' | 'bypassPermissions' | 'default' | 'auto' | 'dontAsk'
-    this.permissionMode = opts?.permissionMode || 'default';
+    // Task-level plan mode is handled by Task itself; don't let the SDK also
+    // enter plan mode, which would conflict with the two-phase prompt logic.
+    const mode = opts?.permissionMode || 'default';
+    this.permissionMode = mode === 'plan' ? 'default' : mode;
     this.allowedTools = opts?.allowedTools || null;
     this.disallowedTools = opts?.disallowedTools || null;
     // Cache file contents to generate diffs when files are edited externally
@@ -59,7 +77,7 @@ export class ClaudeAdapter extends AIAdapter {
     const options = {
       abortController: this.abortController,
       cwd: this.projectPath || process.cwd(),
-      env: { ...process.env, FORCE_COLOR: '0' },
+      env: { ...process.env, FORCE_COLOR: '0', ...(this._expandEnv(this.env) || {}) },
       permissionMode: this.permissionMode,
       canUseTool: this._handleCanUseTool.bind(this),
       includePartialMessages: true,

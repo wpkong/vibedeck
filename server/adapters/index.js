@@ -20,3 +20,13 @@ export function createAdapter(id, opts) {
   if (!cls.available) throw new Error(`adapter not available: ${id}`);
   return new cls(opts);
 }
+
+/** Delete session files for the given adapter. Each adapter knows its own disk layout. */
+export async function deleteSessionForAdapter(adapterId, cwd, sessionId) {
+  const cls = REGISTRY.find((c) => c.id === adapterId);
+  if (!cls) throw new Error(`unknown adapter: ${adapterId}`);
+  if (typeof cls.deleteSession !== 'function') {
+    throw new Error(`adapter ${adapterId} does not support session deletion`);
+  }
+  return cls.deleteSession(cwd, sessionId);
+}

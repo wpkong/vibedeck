@@ -55,6 +55,20 @@ function ensureDir() {
   if (!fs.existsSync(STORE_DIR)) fs.mkdirSync(STORE_DIR, { recursive: true });
 }
 
+// Best-effort cleanup of leftover tmp files from crashed writes.
+function cleanupTmpFiles() {
+  try {
+    const files = fs.readdirSync(STORE_DIR);
+    for (const f of files) {
+      if (f.endsWith('.tmp')) {
+        try { fs.unlinkSync(path.join(STORE_DIR, f)); } catch {}
+      }
+    }
+  } catch {}
+}
+// Run once at module load.
+cleanupTmpFiles();
+
 export function loadTaskSnapshots() {
   ensureDir();
   if (!fs.existsSync(STORE_FILE)) return [];

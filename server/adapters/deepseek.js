@@ -3,6 +3,9 @@
 // Unlike Claude Code, deepseek-tui does not output structured JSON streams.
 // It returns plain text. We capture stdout and emit a single `assistant` event.
 import { spawn, spawnSync } from 'node:child_process';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
 import { AIAdapter } from './base.js';
 
 function findBinary() {
@@ -19,6 +22,24 @@ export class DeepSeekAdapter extends AIAdapter {
   static label = 'DeepSeek TUI';
   static get available() {
     return Boolean(BIN);
+  }
+
+  /** Delete a session file from disk. DeepSeek sessions are .json files keyed by metadata.id or filename stem. */
+  static async deleteSession(cwd, sessionId) {
+    const dir = path.join(os.homedir(), '.deepseek', 'sessions');
+    let files;
+    try { files = await fsp.readdir(dir); } catch { return; }
+    for (const f of files) {
+      if (!f.endsWith('.json')) continue;
+      const p = path.join(dir, f);
+      let data;
+      try { data = JSON.parse(await fsp.readFile(p, 'utf8')); } catch { continue; }
+      if ((data.metadata?.id === sessionId || path.basename(f, '.json') === sessionId)
+          && data.metadata?.workspace === cwd) {
+        await fsp.unlink(p);
+        return;
+      }
+    }
   }
 
   constructor(opts) {
@@ -40,7 +61,7 @@ export class DeepSeekAdapter extends AIAdapter {
     return new Promise((resolve, reject) => {
       const proc = spawn(BIN, args, {
         cwd,
-        env: { ...process.env, FORCE_COLOR: '0' },
+        env: { ...process.env, FORCE_COLOR: '0', ...(this._expandEnv(this.env) || {}) },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       this.proc = proc;

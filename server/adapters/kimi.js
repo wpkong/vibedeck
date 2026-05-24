@@ -5,9 +5,14 @@
 //
 // Reference: https://github.com/MoonshotAI/kimi-agent-sdk
 import { readFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
 import { join } from 'node:path';
 import { createPatch } from 'diff';
 import { AIAdapter } from './base.js';
+import { info, warn, error, debug } from '../util/logger.js';
 
 let createSession;
 let parseConfig;
@@ -31,6 +36,14 @@ export class KimiAdapter extends AIAdapter {
     return SDK_AVAILABLE;
   }
 
+  /** Delete a session directory from disk. Kimi sessions are directories under ~/.kimi/sessions/<md5(cwd)>/. */
+  static async deleteSession(cwd, sessionId) {
+    const hash = crypto.createHash('md5').update(cwd).digest('hex');
+    const base = path.join(os.homedir(), '.kimi', 'sessions', hash);
+    const dir = path.join(base, sessionId);
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+
   constructor(opts) {
     super(opts);
     this.session = null;
@@ -42,15 +55,22 @@ export class KimiAdapter extends AIAdapter {
     this.pendingApprovals = new Map();
     // Pending tool calls: toolCallId -> { name, args }
     this.pendingToolCalls = new Map();
+    // Pending agent calls: toolCallId -> { name, input }
+    this.pendingAgents = new Map();
     this.planModeInitialized = false;
     this._streamBlock = null; // { kind: 'text'|'thinking', text: string }
     this._lastFinalText = '';
+    info('kimi', 'adapter constructed', { sessionId: this.sessionId, permissionMode: this.permissionMode });
   }
 
   _ensureSession() {
-    if (this.session) return this.session;
+    if (this.session) {
+      debug('kimi', '_ensureSession: reusing existing session', { sessionId: this.session.sessionId });
+      return this.session;
+    }
 
     const executable = process.env.WEB_VIBE_KIMI_BIN || 'kimi';
+    info('kimi', 'creating new session', { workDir: this.projectPath || process.cwd(), sessionId: this.sessionId || null, executable });
 
     // Read CLI config to respect user's default_model / default_thinking settings
     let thinking = false;
@@ -74,7 +94,14 @@ export class KimiAdapter extends AIAdapter {
       model,
       thinking,
       executable,
-      env: { ...process.env, FORCE_COLOR: '0' },
+      env: { ...process.env, FORCE_COLOR: '0', ...(this._expandEnv(this.env) || {}) },
+    });
+
+    info('kimi', 'session created', {
+      sessionId: this.session.sessionId || null,
+      model: this.session.model || null,
+      thinking,
+      yoloMode: (this.permissionMode === 'acceptEdits' || this.permissionMode === 'bypassPermissions'),
     });
 
     // yoloMode mapping
@@ -87,6 +114,7 @@ export class KimiAdapter extends AIAdapter {
     if (!SDK_AVAILABLE) throw new Error('kimi-agent-sdk not available');
     if (!text || !text.trim()) throw new Error('empty message');
     this.aborted = false;
+    info('kimi', 'send start', { sessionId: this.sessionId || null, textLength: text.length, hasSession: !!this.session });
 
     // Warm file cache for diff generation
     for (const [path, cached] of this.fileCache) {
@@ -102,6 +130,7 @@ export class KimiAdapter extends AIAdapter {
     // Ensure sessionId is synced immediately so Task persistence picks it up
     if (session.sessionId && !this.sessionId) {
       this.sessionId = session.sessionId;
+      info('kimi', 'sessionId synced from new session', { sessionId: this.sessionId });
       try {
         this.onEvent?.({
           type: 'system',
@@ -128,13 +157,17 @@ export class KimiAdapter extends AIAdapter {
 
     const turn = session.prompt(text);
     this.turn = turn;
+    info('kimi', 'turn created', { sessionId: this.sessionId, hasTurn: !!this.turn });
 
     let finalText = '';
     let clientStarted = false;
+    let eventCount = 0;
 
     try {
       for await (const event of turn) {
+        eventCount++;
         if (this.aborted) {
+          info('kimi', 'turn loop breaking due to abort', { sessionId: this.sessionId, eventsProcessed: eventCount });
           try { this.onEvent?.({ type: 'error', message: 'aborted' }); } catch {}
           break;
         }
@@ -142,12 +175,14 @@ export class KimiAdapter extends AIAdapter {
         // Lazy plan-mode toggle once client is online
         if (!clientStarted && session.state === 'active') {
           clientStarted = true;
+          debug('kimi', 'session state active', { sessionId: this.sessionId });
           if (this.permissionMode === 'plan' && !this.planModeInitialized) {
             try {
               await session.setPlanMode(true);
               this.planModeInitialized = true;
-            } catch {
-              /* ignore */
+              info('kimi', 'plan mode enabled', { sessionId: this.sessionId });
+            } catch (e) {
+              warn('kimi', 'plan mode enable failed', { sessionId: this.sessionId, error: e?.message });
             }
           }
         }
@@ -155,6 +190,7 @@ export class KimiAdapter extends AIAdapter {
         // Sync sessionId back so Task persistence picks it up
         if (session.sessionId && session.sessionId !== this.sessionId) {
           this.sessionId = session.sessionId;
+          info('kimi', 'sessionId updated mid-turn', { sessionId: this.sessionId });
           try {
             this.onEvent?.({
               type: 'system',
@@ -168,17 +204,22 @@ export class KimiAdapter extends AIAdapter {
           } catch {}
         }
 
+        debug('kimi', 'raw event', { type: event?.type, sessionId: this.sessionId });
         const evt = this._convertEvent(event, turn);
         if (!evt) continue;
+        debug('kimi', 'converted event', { type: evt.type, sessionId: this.sessionId });
         try { this.onEvent?.(evt); } catch {}
       }
+      info('kimi', 'turn loop ended normally', { sessionId: this.sessionId, eventsProcessed: eventCount });
     } catch (err) {
+      error('kimi', 'turn loop error', { sessionId: this.sessionId, eventsProcessed: eventCount, error: err?.message, stack: err?.stack });
       if (!this.aborted) {
         try { this.onEvent?.({ type: 'error', message: err.message || String(err) }); } catch {}
         throw err;
       }
     } finally {
       this.turn = null;
+      info('kimi', 'send finally', { sessionId: this.sessionId, aborted: this.aborted, eventsProcessed: eventCount });
       // Finalize any dangling stream block
       const finalEvt = this._finalizeStreamBlock();
       if (finalEvt) {
@@ -186,6 +227,10 @@ export class KimiAdapter extends AIAdapter {
       }
       this._streamBlock = null;
       // Clean up any unresolved pending approvals
+      const unresolvedApprovals = [...this.pendingApprovals.entries()].filter(([, p]) => !p.resolved);
+      if (unresolvedApprovals.length) {
+        warn('kimi', 'cleaning unresolved approvals in finally', { sessionId: this.sessionId, count: unresolvedApprovals.length });
+      }
       for (const [id, pending] of this.pendingApprovals) {
         if (!pending.resolved) {
           pending.resolved = true;
@@ -196,9 +241,11 @@ export class KimiAdapter extends AIAdapter {
       }
       this.pendingApprovals.clear();
       this.pendingToolCalls.clear();
+      this.pendingAgents.clear();
       // If aborted, close the session so the next send() starts a fresh
       // CLI process. The new session will reuse the same sessionId.
       if (this.aborted && this.session) {
+        info('kimi', 'closing session after abort', { sessionId: this.sessionId });
         try { this.session.close(); } catch {}
         this.session = null;
       }
@@ -206,6 +253,15 @@ export class KimiAdapter extends AIAdapter {
 
     try { this.onEvent?.({ type: 'done', sessionId: this.sessionId }); } catch {}
     return { sessionId: this.sessionId, finalText: this._getFinalText(), aborted: this.aborted };
+  }
+
+  /** Finalize and emit the current stream block, then clear it. */
+  _flushStreamBlock() {
+    const fin = this._finalizeStreamBlock();
+    if (fin) {
+      try { this.onEvent?.(fin); } catch {}
+    }
+    this._streamBlock = null;
   }
 
   /** Convert SDK StreamEvent to VibeDeck wire format. */
@@ -223,11 +279,7 @@ export class KimiAdapter extends AIAdapter {
       return { type: 'stream_message_start', messageId: null };
     }
     if (event.type === 'TurnEnd') {
-      const out = this._finalizeStreamBlock();
-      if (out) {
-        try { this.onEvent?.(out); } catch {}
-      }
-      this._streamBlock = null;
+      this._flushStreamBlock();
       try { this.onEvent?.({ type: 'stream_message_stop' }); } catch {}
       return null;
     }
@@ -253,18 +305,22 @@ export class KimiAdapter extends AIAdapter {
       // tears down the old DOM element before we start streaming into a
       // new one.
       if (this._streamBlock && this._streamBlock.kind !== kind) {
-        const fin = this._finalizeStreamBlock();
-        if (fin) {
-          try { this.onEvent?.(fin); } catch {}
-        }
-        this._streamBlock = null;
+        this._flushStreamBlock();
       }
 
       if (!this._streamBlock) {
         this._streamBlock = { kind, text: '' };
+        // Emit block start so frontend creates a new DOM element
+        try { this.onEvent?.({ type: 'stream_block_start', kind, index: 0 }); } catch {}
       }
       this._streamBlock.text += text;
       return { type: 'stream_delta', kind, index: 0, text };
+    }
+
+    // Non-ContentPart events (tool calls, approvals, etc.) break the
+    // current stream block so the next ContentPart starts fresh.
+    if (event.type === 'ToolCall' || event.type === 'ToolCallPart' || event.type === 'ToolResult' || event.type === 'ApprovalRequest' || event.type === 'QuestionRequest') {
+      this._flushStreamBlock();
     }
 
     if (event.type === 'ToolCall') {
@@ -291,6 +347,22 @@ export class KimiAdapter extends AIAdapter {
           this.pendingToolCalls.set(id, { name, args });
           return null; // wait for more data
         }
+
+        // Agent tool: track it and emit agent_start instead of plain tool_use
+        if (name.toLowerCase() === 'agent') {
+          info('kimi', 'detected agent tool_call', { toolCallId: id, name, inputKeys: Object.keys(input || {}) });
+          this.pendingAgents.set(id, { name, input });
+          return {
+            type: 'agent_start',
+            toolUseId: id,
+            name,
+            input,
+            description: input?.description || '',
+            prompt: input?.prompt || '',
+            subagentType: input?.subagent_type || '',
+          };
+        }
+
         return { type: 'tool_use', id, name, input };
       }
       return null;
@@ -312,6 +384,22 @@ export class KimiAdapter extends AIAdapter {
       try {
         input = JSON.parse(newArgs);
         this.pendingToolCalls.delete(lastId);
+
+        // Agent tool: track it and emit agent_start instead of plain tool_use
+        if (lastPending.name.toLowerCase() === 'agent') {
+          info('kimi', 'detected agent tool_call (from parts)', { toolCallId: lastId, name: lastPending.name, inputKeys: Object.keys(input || {}) });
+          this.pendingAgents.set(lastId, { name: lastPending.name, input });
+          return {
+            type: 'agent_start',
+            toolUseId: lastId,
+            name: lastPending.name,
+            input,
+            description: input?.description || '',
+            prompt: input?.prompt || '',
+            subagentType: input?.subagent_type || '',
+          };
+        }
+
         return { type: 'tool_use', id: lastId, name: lastPending.name, input };
       } catch {
         this.pendingToolCalls.set(lastId, { name: lastPending.name, args: newArgs });
@@ -337,6 +425,41 @@ export class KimiAdapter extends AIAdapter {
         try {
           this.onEvent?.({ type: 'tool_use', id: p.tool_call_id, name: pending.name, input });
         } catch {}
+      }
+
+      // If this ToolResult belongs to an agent call, emit agent_stop and clean up
+      if (this.pendingAgents.has(p.tool_call_id)) {
+        this.pendingAgents.delete(p.tool_call_id);
+        try {
+          this.onEvent?.({ type: 'agent_stop', toolUseId: p.tool_call_id });
+        } catch {}
+      } else {
+        // Fallback: if the pending tool call is an agent but wasn't tracked
+        // (e.g. no SubagentEvent arrived), retroactively emit agent_start + agent_stop.
+        const pendingAgent = this.pendingToolCalls.get(p.tool_call_id);
+        if (pendingAgent && pendingAgent.name.toLowerCase() === 'agent') {
+          let input;
+          try {
+            input = JSON.parse(pendingAgent.args);
+          } catch {
+            input = pendingAgent.args;
+          }
+          this.pendingToolCalls.delete(p.tool_call_id);
+          try {
+            this.onEvent?.({
+              type: 'agent_start',
+              toolUseId: p.tool_call_id,
+              name: pendingAgent.name,
+              input,
+              description: input?.description || '',
+              prompt: input?.prompt || '',
+              subagentType: input?.subagent_type || '',
+            });
+          } catch {}
+          try {
+            this.onEvent?.({ type: 'agent_stop', toolUseId: p.tool_call_id });
+          } catch {}
+        }
       }
 
       const rv = p.return_value || {};
@@ -372,7 +495,77 @@ export class KimiAdapter extends AIAdapter {
     }
 
     if (event.type === 'SubagentEvent') {
-      // Nested agent events; could recurse but skip for now
+      const p = event.payload;
+      if (!p) return null;
+      const parentId = p.parent_tool_call_id;
+      const inner = p.event;
+      if (!parentId || !inner) return null;
+
+      // If we haven't tracked this as an agent yet, try to recover:
+      // 1. It may still be in pendingToolCalls (args incomplete)
+      // 2. It may have been emitted as a plain tool_use already
+      // In either case, the existence of SubagentEvent proves this is an agent.
+      if (!this.pendingAgents.has(parentId)) {
+        const pending = this.pendingToolCalls.get(parentId);
+        if (pending && pending.name.toLowerCase() === 'agent') {
+          // Try to parse accumulated args
+          let input;
+          try {
+            input = JSON.parse(pending.args);
+          } catch {
+            input = pending.args;
+          }
+          this.pendingToolCalls.delete(parentId);
+          this.pendingAgents.set(parentId, { name: pending.name, input });
+          info('kimi', 'SubagentEvent recovered pending agent', { toolCallId: parentId });
+          try {
+            this.onEvent?.({
+              type: 'agent_start',
+              toolUseId: parentId,
+              name: pending.name,
+              input,
+              description: input?.description || '',
+              prompt: input?.prompt || '',
+              subagentType: input?.subagent_type || '',
+            });
+          } catch {}
+        } else {
+          // ToolCall was already emitted as plain tool_use; retroactively track it
+          this.pendingAgents.set(parentId, { name: 'agent', input: {} });
+          info('kimi', 'SubagentEvent retroactively tracking agent', { toolCallId: parentId });
+          try {
+            this.onEvent?.({
+              type: 'agent_start',
+              toolUseId: parentId,
+              name: 'agent',
+              input: {},
+              description: '',
+              prompt: '',
+              subagentType: '',
+            });
+          } catch {}
+        }
+      }
+
+      // Recursively convert the inner event. We only care about ContentPart
+      // (text/thinking stream) for now; other nested events are skipped.
+      if (inner.type === 'ContentPart') {
+        const cp = inner.payload;
+        if (!cp) return null;
+        const kind = cp.type === 'think' ? 'thinking' : 'text';
+        const text = cp.type === 'think' ? cp.think : cp.text;
+        if (!text) return null;
+        return {
+          type: 'agent_delta',
+          parentToolCallId: parentId,
+          kind,
+          text,
+        };
+      }
+
+      // NOTE: We intentionally do NOT map TurnEnd to agent_stop here.
+      // The sub-agent may have its own internal turn structure;
+      // the definitive end signal is the ToolResult for the parent tool call.
       return null;
     }
 
@@ -470,6 +663,7 @@ export class KimiAdapter extends AIAdapter {
   /** Resolve a pending tool approval or question response. */
   resolveApproval(toolUseId, result) {
     const pending = this.pendingApprovals.get(toolUseId);
+    info('kimi', 'resolveApproval', { toolUseId, behavior: result?.behavior, found: !!pending, resolved: pending?.resolved });
     if (!pending || pending.resolved) return false;
     pending.resolved = true;
 
@@ -477,8 +671,9 @@ export class KimiAdapter extends AIAdapter {
       const response = result?.behavior === 'allow' ? 'approve' : 'reject';
       try {
         pending.turn.approve(pending.requestId, response);
+        info('kimi', 'approval resolved', { toolUseId, response });
       } catch (err) {
-        console.warn('[vibe/kimi] approve failed:', err?.message);
+        warn('kimi', 'approve failed', { toolUseId, error: err?.message });
       }
       this.pendingApprovals.delete(toolUseId);
       return true;
@@ -491,8 +686,9 @@ export class KimiAdapter extends AIAdapter {
         // questionRequestId. We assume payload.id is also used as the JSON-RPC
         // request id by the CLI, which matches how ApprovalRequest works.
         pending.turn.respondQuestion(pending.requestId, pending.requestId, answers);
+        info('kimi', 'question resolved', { toolUseId });
       } catch (err) {
-        console.warn('[vibe/kimi] respondQuestion failed:', err?.message);
+        warn('kimi', 'respondQuestion failed', { toolUseId, error: err?.message });
       }
       this.pendingApprovals.delete(toolUseId);
       return true;
@@ -502,9 +698,12 @@ export class KimiAdapter extends AIAdapter {
   }
 
   abort() {
+    info('kimi', 'abort called', { sessionId: this.sessionId, hasTurn: !!this.turn, pendingApprovals: this.pendingApprovals.size });
     this.aborted = true;
     if (this.turn) {
-      this.turn.interrupt().catch(() => {});
+      this.turn.interrupt().catch((e) => {
+        warn('kimi', 'turn.interrupt() failed', { sessionId: this.sessionId, error: e?.message });
+      });
     }
     // Resolve any pending approvals as denied
     for (const [id, pending] of this.pendingApprovals) {
@@ -517,6 +716,7 @@ export class KimiAdapter extends AIAdapter {
     }
     this.pendingApprovals.clear();
     this.pendingToolCalls.clear();
+    this.pendingAgents.clear();
   }
 }
 

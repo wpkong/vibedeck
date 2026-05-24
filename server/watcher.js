@@ -74,6 +74,8 @@ function broadcast(projectId) {
   for (const ws of entry.clients) {
     if (ws.readyState === ws.OPEN) {
       try { ws.send(payload); } catch {}
+    } else if (ws.readyState === ws.CLOSED) {
+      entry.clients.delete(ws);
     }
   }
 }
