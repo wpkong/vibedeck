@@ -3,6 +3,7 @@ import {
   toRelativePath, getCurrentProjectPath, isInsideCurrentProject, isAbsolutePath, displayPath,
 } from './core.js';
 import { setActive } from './ui.js';
+import { t } from './i18n.js';
 import { persistFileState } from './persistence.js';
 import { renderMarkdown } from './markdown.js';
 import { openPlan, togglePlansPanel } from './plans.js';
@@ -50,6 +51,11 @@ export function renderTreeNode(parent, parentRel, entries) {
 export async function onTreeItemClick(li, entry) {
   if (entry.type === 'dir') {
     const sub = li.nextElementSibling;
+    // Defensive: if DOM got out of sync, bail out rather than mutating the wrong node.
+    if (!sub || sub.tagName !== 'UL' || sub.dataset.rel !== entry.path) {
+      console.warn('Tree DOM mismatch for', entry.path, li, sub);
+      return;
+    }
     if (li.classList.contains('open')) {
       li.classList.remove('open');
       sub.style.display = 'none';
@@ -103,22 +109,26 @@ export function updateTreeItem(li, e) {
   if (li.dataset.type !== e.type) {
     const parent = li.parentNode;
     const newItem = createTreeItemNode(e);
+    // Must read oldSub BEFORE replaceChild, because li leaves the DOM afterwards.
+    const oldSub = li.nextElementSibling?.tagName === 'UL' ? li.nextElementSibling : null;
     parent.replaceChild(newItem.li, li);
-    const oldSub = li.nextElementSibling;
     if (newItem.sub) {
-      if (oldSub && oldSub.tagName === 'UL') {
+      if (oldSub) {
         parent.replaceChild(newItem.sub, oldSub);
       } else {
         parent.insertBefore(newItem.sub, newItem.li.nextElementSibling);
       }
-    } else if (oldSub && oldSub.tagName === 'UL') {
+    } else if (oldSub) {
       oldSub.remove();
     }
     return;
   }
   const gitCls = gitStatusClass(e.path, e.type);
   const ignoredCls = e.ignored ? ' git-ignored' : '';
+  // Preserve the 'open' state class; only refresh structural + git classes.
+  const hadOpen = li.classList.contains('open');
   li.className = `tree-item ${e.type === 'dir' ? 'dir' : 'file'}${gitCls ? ' ' + gitCls : ''}${ignoredCls}`;
+  if (hadOpen) li.classList.add('open');
   const nameEl = li.querySelector('.name');
   if (nameEl) nameEl.textContent = e.name;
   const sizeEl = li.querySelector('.size');
@@ -138,11 +148,21 @@ export function updateTreeItem(li, e) {
 
 // Sync container children with new entries: update in place, insert new, remove stale.
 export function syncTreeNodes(container, entries) {
+  // Build a map of ULs by their dataset.rel so we can match them to li items
+  // by path rather than by fragile nextElementSibling adjacency.
+  const ulByRel = new Map();
+  for (const child of Array.from(container.children)) {
+    if (child.tagName === 'UL' && child.dataset.rel) {
+      ulByRel.set(child.dataset.rel, child);
+    }
+  }
   const existingMap = new Map();
   for (const child of Array.from(container.children)) {
     if (child.classList.contains('tree-item')) {
-      const sub = child.nextElementSibling;
-      existingMap.set(child.dataset.path, { li: child, sub: sub?.tagName === 'UL' ? sub : null });
+      const sub = child.dataset.type === 'dir'
+        ? (ulByRel.get(child.dataset.path) || null)
+        : null;
+      existingMap.set(child.dataset.path, { li: child, sub });
     }
   }
   const seen = new Set();
@@ -162,6 +182,11 @@ export function syncTreeNodes(container, entries) {
       } else if (container.firstChild !== old.li) {
         container.insertBefore(old.li, container.firstChild);
         if (old.sub) container.insertBefore(old.sub, old.li.nextElementSibling);
+      }
+      // Defensive: if the UL somehow got detached from its li (e.g. prior bug),
+      // re-attach it immediately after the li so nextElementSibling stays correct.
+      if (old.sub && old.sub !== old.li.nextElementSibling) {
+        container.insertBefore(old.sub, old.li.nextElementSibling);
       }
       lastItem = old;
     } else {
@@ -198,7 +223,7 @@ export async function refreshTree() {
     .sort((a, b) => a.dataset.path.split('/').length - b.dataset.path.split('/').length);
   for (const li of openDirs) {
     const sub = li.nextElementSibling;
-    if (!sub || sub.tagName !== 'UL' || !sub.dataset.loaded) continue;
+    if (!sub || sub.tagName !== 'UL' || sub.dataset.rel !== li.dataset.path || !sub.dataset.loaded) continue;
     try {
       const r = await api(`/api/projects/${state.current}/files/tree?path=${encodeURIComponent(li.dataset.path)}`);
       syncTreeNodes(sub, r.entries);
@@ -324,7 +349,7 @@ export async function openFile(rel) {
       kind: 'file',
       path: original,
       preview: true,
-      error: '该文件不在当前项目目录内，无法打开',
+      error: t('fileOutsideProject'),
     };
     const existing = state.openFiles.find((f) => f.key === key);
     if (existing) { state.activeKey = key; renderTabs(); renderActiveFile(); return; }
@@ -381,7 +406,7 @@ export async function openDiff(rel, { cached = false, repo = '' } = {}) {
     const r = await api(url);
     const idx = state.openFiles.findIndex((f) => f.key === key);
     if (idx === -1) return;
-    state.openFiles[idx] = { key, kind: 'diff', path: rel, repo, cached, content: r.diff || '— 没有 diff —', preview: true };
+    state.openFiles[idx] = { key, kind: 'diff', path: rel, repo, cached, content: r.diff || `— ${t('noDiff')} —`, preview: true };
     if (state.activeKey === key) renderActiveFile();
   } catch (e) {
     const idx = state.openFiles.findIndex((f) => f.key === key);
@@ -495,7 +520,7 @@ export function highlightInTree(path) {
       const dirLi = Array.from($$('.tree-item.dir')).find((el) => el.dataset.path === currentPath);
       if (!dirLi) continue;
       const sub = dirLi.nextElementSibling;
-      if (!sub) continue;
+      if (!sub || sub.tagName !== 'UL' || sub.dataset.rel !== currentPath) continue;
       if (!dirLi.classList.contains('open')) {
         dirLi.classList.add('open');
         sub.style.display = '';
@@ -561,7 +586,7 @@ export async function refreshActiveFile() {
       if (idx === -1) return;
       state.openFiles[idx] = {
         key, kind: 'diff', path: entry.path, repo: entry.repo, cached: entry.cached,
-        content: r.diff || '— 没有 diff —', preview: entry.preview,
+        content: r.diff || `— ${t('noDiff')} —`, preview: entry.preview,
       };
       if (state.activeKey === key) renderActiveFile();
     } catch (e) {
@@ -595,7 +620,7 @@ export function renderActiveFile() {
   const emptyEl = $('#code-empty');
   const viewEl = $('#code-view');
   if (!key) {
-    $('#code-path').textContent = '未选择文件';
+    $('#code-path').textContent = t('noFileSelected');
     $('#code-meta').textContent = '';
     setBlockPlain(block, '');
     block._renderCache = null;
@@ -644,7 +669,7 @@ export function renderActiveFile() {
 
   $('#code-path').textContent = f.path + (f.kind === 'diff' ? '  (diff)' : '');
   if (f.loading) {
-    $('#code-meta').textContent = '加载中…';
+    $('#code-meta').textContent = t('loading');
     setBlockPlain(block, '');
     if (toggleBtn) toggleBtn.style.display = 'none';
     const diffCachedBtn = $('#btn-diff-cached');
@@ -658,7 +683,7 @@ export function renderActiveFile() {
     // Ensure error text is visible even when md-preview had hidden code-view.
     viewEl.style.display = '';
     if (mdView) mdView.style.display = 'none';
-    setBlockPlain(block, `打开失败: ${f.error}`);
+    setBlockPlain(block, `${t('openFailed')}: ${f.error}`);
     if (toggleBtn) toggleBtn.style.display = 'none';
     const diffCachedBtn = $('#btn-diff-cached');
     if (diffCachedBtn) diffCachedBtn.style.display = 'none';
@@ -672,11 +697,11 @@ export function renderActiveFile() {
     return;
   }
   if (f.binary) {
-    $('#code-meta').textContent = `二进制文件 (${formatBytes(f.size)})`;
+    $('#code-meta').textContent = `${t('binaryFile')} (${formatBytes(f.size)})`;
     if (toggleBtn) toggleBtn.style.display = 'none';
     const diffCachedBtn = $('#btn-diff-cached');
     if (diffCachedBtn) diffCachedBtn.style.display = 'none';
-    setBlockPlain(block, '— 二进制文件不显示内容 —');
+    setBlockPlain(block, `— ${t('binaryFileHidden')} —`);
     return;
   }
   $('#code-meta').textContent = `${f.ext || f.mime} · ${formatBytes(f.size)}`;
@@ -748,7 +773,7 @@ function updateMdToggleBtn(f) {
     renderActiveFile();
   };
   btn.style.display = '';
-  btn.textContent = f.sourceView ? '预览' : '源码';
+  btn.textContent = f.sourceView ? t('preview') : t('source');
 }
 
 // Show / hide / update the staged ↔ working tree toggle for diff views.
@@ -760,8 +785,8 @@ function updateDiffCachedToggle(f) {
     return;
   }
   btn.style.display = '';
-  btn.textContent = f.cached ? '📦 暂存区' : '📦 工作区';
-  btn.title = f.cached ? '切换到工作区 diff' : '切换到暂存区 diff';
+  btn.textContent = f.cached ? `📦 ${t('staged')}` : `📦 ${t('working')}`;
+  btn.title = f.cached ? t('switchToWorking') : t('switchToStaged');
   btn.onclick = async () => {
     const idx = state.openFiles.indexOf(f);
     if (idx === -1) return;
@@ -784,7 +809,7 @@ function updateDiffCachedToggle(f) {
       const r = await api(url);
       const cur = state.openFiles.find((x) => x.key === newKey);
       if (!cur) return;
-      cur.content = r.diff || '— 没有 diff —';
+      cur.content = r.diff || `— ${t('noDiff')} —`;
       cur.loading = false;
       if (state.activeKey === newKey) renderActiveFile();
     } catch (e) {

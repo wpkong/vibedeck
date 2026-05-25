@@ -1,6 +1,6 @@
 // Environment variable preset management UI.
 // Handles the preset dropdown, dialog, and API calls.
-import { api, state, $, $$ } from './core.js';
+import { api, state, $, $$, activeChat } from './core.js';
 
 // --- API ---
 export async function loadEnvPresets() {
@@ -80,6 +80,7 @@ function renderEnvPresetList() {
         <div class="env-preset-row">
           <span class="preset-name">${escapeHTML(p.name || id)}</span>
           <span class="preset-var-count">${count} 个变量</span>
+          <button class="sm-btn" data-action="inject-preset" data-id="${escapeHTML(id)}">注入</button>
           <button class="sm-btn" data-action="edit-preset" data-id="${escapeHTML(id)}">编辑</button>
           <button class="sm-btn danger" data-action="delete-preset" data-id="${escapeHTML(id)}">删除</button>
         </div>`;
@@ -87,6 +88,22 @@ function renderEnvPresetList() {
   }
 
   // Bind buttons
+  list.querySelectorAll('[data-action="inject-preset"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const s = activeChat();
+      if (!s || !s.ws || s.ws.readyState !== 1) { alert('当前没有打开的会话或未连接'); return; }
+      const p = state.envPresets[btn.dataset.id];
+      if (!p) return;
+      s.envPresetName = p.name || null;
+      s.envVars = p.vars || null;
+      s.ws.send(JSON.stringify({
+        type: 'set_env',
+        envPresetName: s.envPresetName,
+        envVars: s.envVars,
+      }));
+      $('#dlg-env-presets')?.close();
+    });
+  });
   list.querySelectorAll('[data-action="edit-preset"]').forEach(btn => {
     btn.addEventListener('click', () => openPresetEditDialog(btn.dataset.id));
   });

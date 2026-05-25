@@ -90,6 +90,9 @@ $('#more-menu')?.addEventListener('click', (e) => {
   if (action === 'plans') togglePlansPanel();
   if (action === 'todos') toggleTodosPanel();
   if (action === 'logs') toggleLogsPanel();
+  if (action === 'env-presets') {
+    import('./env-presets.js').then(m => m.openEnvPresetDialog());
+  }
 });
 
 $('#btn-logs-close')?.addEventListener('click', () => toggleLogsPanel(false));

@@ -44,7 +44,7 @@ export const state = {
   sessionHasMore: false,
   sessionLoading: false,
   // thinking: expanded by default; saved in localStorage globally
-  thinkingOpen: (() => { try { return localStorage.getItem('web-vibe:thinking-open') !== '0'; } catch { return true; } })(),
+  thinkingOpen: (() => { try { return localStorage.getItem('vibedeck:thinking-open') !== '0'; } catch { return true; } })(),
   // Environment variable presets
   currentEnvPreset: '',
   envPresets: {},        // id -> { name, vars }
@@ -79,21 +79,29 @@ export function formatBytes(n) {
   return (n / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-export function formatRelativeTime(t) {
-  if (!t) return '';
-  if (t > 1e12) t = t / 1000;          // 兼容后端传来的毫秒时间戳 (mtimeMs)
-  const diff = Date.now() / 1000 - t;
-  if (diff < 60) return '刚刚';
-  if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
-  if (diff < 86400) return Math.floor(diff / 3600) + ' 小时前';
-  if (diff < 604800) return Math.floor(diff / 86400) + ' 天前';
-  return new Date(t * 1000).toLocaleDateString();
+// Lazy i18n lookup for modules that cannot import i18n.js eagerly.
+function _t(key) {
+  if (typeof window !== 'undefined' && window.__vibedeck_i18n_t) {
+    return window.__vibedeck_i18n_t(key);
+  }
+  return key;
+}
+
+export function formatRelativeTime(ts) {
+  if (!ts) return '';
+  if (ts > 1e12) ts = ts / 1000;
+  const diff = Date.now() / 1000 - ts;
+  if (diff < 60) return _t('justNow');
+  if (diff < 3600) return Math.floor(diff / 60) + ' ' + _t('minutesAgo');
+  if (diff < 86400) return Math.floor(diff / 3600) + ' ' + _t('hoursAgo');
+  if (diff < 604800) return Math.floor(diff / 86400) + ' ' + _t('daysAgo');
+  return new Date(ts * 1000).toLocaleDateString();
 }
 
 export function clamp(n, min, max) { return Math.max(min, Math.min(max, n)); }
 
 export function storageKey(suffix) {
-  return state.current ? `web-vibe:project:${state.current}:${suffix}` : null;
+  return state.current ? `vibedeck:project:${state.current}:${suffix}` : null;
 }
 
 export function gitStateKey() { return storageKey('gitState'); }

@@ -2,6 +2,7 @@ import {
   api, state, $, $$, storageKey, activeChat, formatBytes, escapeHtml,
 } from './core.js';
 import { setActive, openDrawer, updateProviderUI } from './ui.js';
+import { t } from './i18n.js';
 import { loadTree, refreshTree, renderTabs, renderActiveFile } from './files.js';
 import { loadGit } from './git.js';
 import { loadSessionList, showSessionList, renderChatTabs, restoreFromSnapshot } from './chats.js';
@@ -61,7 +62,7 @@ export async function loadProjects() {
   sel.innerHTML = '';
   if (!state.projects.length) {
     const opt = document.createElement('option');
-    opt.value = ''; opt.textContent = '— 添加一个项目 —';
+    opt.value = ''; opt.textContent = `— ${t('addProject')} —`;
     sel.appendChild(opt);
   } else {
     for (const p of state.projects) {
@@ -73,7 +74,7 @@ export async function loadProjects() {
   }
 
   // Restore saved adapter preference
-  const savedAdapter = localStorage.getItem('web-vibe:adapter');
+  const savedAdapter = localStorage.getItem('vibedeck:adapter');
   if (savedAdapter && state.adapters.some(a => a.id === savedAdapter && a.available)) {
     state.currentAdapter = savedAdapter;
   }
@@ -93,7 +94,7 @@ export async function loadProjects() {
   updateProviderUI();
 
   // Restore saved env preset preference
-  const savedEnvPreset = localStorage.getItem('web-vibe:env-preset');
+  const savedEnvPreset = localStorage.getItem('vibedeck:env-preset');
   if (savedEnvPreset) state.currentEnvPreset = savedEnvPreset;
 
   // Load env presets and init dialog
@@ -103,13 +104,13 @@ export async function loadProjects() {
   initEnvPresetDialog();
 
   const queryProject = findProjectByQuery(getProjectQueryParam());
-  const last = localStorage.getItem('web-vibe:last-project');
+  const last = localStorage.getItem('vibedeck:last-project');
   const initial = queryProject || state.projects.find((p) => p.id === last) || state.projects[0];
   if (initial) {
     sel.value = initial.id;
     selectProject(initial.id);
   } else {
-    setEmptyState('请添加一个本地项目以开始');
+    setEmptyState(t('noProjectsYet'));
   }
 
   // Toggle edit/delete menu items based on whether any project exists
@@ -139,9 +140,9 @@ export async function selectProject(id) {
   state.permission = proj.permissionMode || 'acceptEdits';
   // Read previously persisted state BEFORE we clear, otherwise the renderTabs
   // call below would overwrite it with the empty initial state.
-  const savedFiles = readStored(`web-vibe:project:${id}:openFiles`);
-  const savedChats = readStored(`web-vibe:project:${id}:chats`)
-    || readStored(`web-vibe:project:${id}:sessions`);
+  const savedFiles = readStored(`vibedeck:project:${id}:openFiles`);
+  const savedChats = readStored(`vibedeck:project:${id}:chats`)
+    || readStored(`vibedeck:project:${id}:sessions`);
   state.restoring = true;
   state.openFiles = [];
   state.activeKey = null;
@@ -161,7 +162,7 @@ export async function selectProject(id) {
   state.availableSessions = [];
   state.gitRepos = [];
   state.collapsedRepos = new Set();
-  localStorage.setItem('web-vibe:last-project', id);
+  localStorage.setItem('vibedeck:last-project', id);
   syncProjectToURL(proj);
 
   $('#permission-select').value = state.permission;
@@ -178,6 +179,7 @@ export async function selectProject(id) {
   // now persist current (possibly restored) state
   persistFileState();
   persistChatState();
+  document.dispatchEvent(new CustomEvent('project-changed', { detail: { id } }));
 }
 
 // ----------------- event listeners -----------------
@@ -188,13 +190,13 @@ $('#project-select').addEventListener('change', (e) => {
 
 $('#adapter-select').addEventListener('change', (e) => {
   state.currentAdapter = e.target.value;
-  try { localStorage.setItem('web-vibe:adapter', state.currentAdapter); } catch {}
+  try { localStorage.setItem('vibedeck:adapter', state.currentAdapter); } catch {}
   updateProviderUI();
 });
 
 $('#env-preset-select').addEventListener('change', (e) => {
   state.currentEnvPreset = e.target.value;
-  try { localStorage.setItem('web-vibe:env-preset', state.currentEnvPreset); } catch {}
+  try { localStorage.setItem('vibedeck:env-preset', state.currentEnvPreset); } catch {}
 });
 
 $('#btn-settings-env-presets').addEventListener('click', () => {

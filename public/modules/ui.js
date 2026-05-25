@@ -4,6 +4,7 @@ import {
   populateThemeSelector,
   applyTheme,
 } from './themes.js';
+import { setLanguage, getLanguage, applyI18n, t } from './i18n.js';
 
 export function setActive(panel) {
   document.body.dataset.active = panel;
@@ -109,7 +110,7 @@ export function updateProviderUI() {
 
 // ---- theme toggle ----
 const THEME_MODES = ['auto', 'light', 'dark'];
-const THEME_STORAGE_KEY = 'web-vibe:theme';
+const THEME_STORAGE_KEY = 'vibedeck:theme';
 let themeMode = 'auto';
 const sysThemeMQ = (typeof window !== 'undefined' && window.matchMedia)
   ? window.matchMedia('(prefers-color-scheme: light)')
@@ -151,7 +152,7 @@ export function updateThemeModeButtons() {
     if (!hint) {
       hint = document.createElement('span');
       hint.className = 'theme-disabled-hint';
-      hint.textContent = '(由主题控制)';
+      hint.textContent = t('controlledByTheme');
       group.appendChild(hint);
     }
   } else if (hint) {
@@ -205,7 +206,7 @@ function updateFontSizeDisplay(target) {
 
 function persistFontSizes() {
   try {
-    localStorage.setItem('web-vibe:font-sizes', JSON.stringify({ chat: FONT_SCALE.chat, code: FONT_SCALE.code, ui: FONT_SCALE.ui }));
+    localStorage.setItem('vibedeck:font-sizes', JSON.stringify({ chat: FONT_SCALE.chat, code: FONT_SCALE.code, ui: FONT_SCALE.ui }));
   } catch {}
 }
 
@@ -223,7 +224,7 @@ function syncFontSizeFromDOM() {
 
 (function initFontSizes() {
   try {
-    const saved = localStorage.getItem('web-vibe:font-sizes');
+    const saved = localStorage.getItem('vibedeck:font-sizes');
     if (saved) {
       const parsed = JSON.parse(saved);
       // Backward compat: old format stored px values (e.g. chat:14);
@@ -311,7 +312,7 @@ if (thinkingCheckbox) {
   thinkingCheckbox.checked = state.thinkingOpen;
   thinkingCheckbox.addEventListener('change', () => {
     state.thinkingOpen = thinkingCheckbox.checked;
-    try { localStorage.setItem('web-vibe:thinking-open', state.thinkingOpen ? '1' : '0'); } catch {}
+    try { localStorage.setItem('vibedeck:thinking-open', state.thinkingOpen ? '1' : '0'); } catch {}
     if (state.thinkingOpen) {
       // Expand only the newest thinking block
       const all = $$('.thinking-details');
@@ -329,7 +330,7 @@ const pageTitleInput = $('#setting-page-title');
 if (pageTitleInput) {
   const DEFAULT_TITLE = 'VibeDeck';
   try {
-    const saved = localStorage.getItem('web-vibe:page-title');
+    const saved = localStorage.getItem('vibedeck:page-title');
     if (saved) {
       pageTitleInput.value = saved;
       setPageTitle(saved);
@@ -341,7 +342,16 @@ if (pageTitleInput) {
     const title = pageTitleInput.value.trim() || DEFAULT_TITLE;
     pageTitleInput.value = title;
     setPageTitle(title);
-    try { localStorage.setItem('web-vibe:page-title', title); } catch {}
+    try { localStorage.setItem('vibedeck:page-title', title); } catch {}
+  });
+}
+
+// ---- language selector (in settings panel) ----
+const languageSelect = $('#setting-language-select');
+if (languageSelect) {
+  languageSelect.value = getLanguage();
+  languageSelect.addEventListener('change', () => {
+    setLanguage(languageSelect.value);
   });
 }
 
@@ -363,7 +373,7 @@ $('#drawer-backdrop').addEventListener('click', closeDrawer);
 
   // Restore saved width
   try {
-    const saved = localStorage.getItem('web-vibe:sidebar-width');
+    const saved = localStorage.getItem('vibedeck:sidebar-width');
     if (saved) {
       const w = parseInt(saved, 10);
       if (!isNaN(w) && w >= MIN_W && w <= MAX_W) {
@@ -401,7 +411,7 @@ $('#drawer-backdrop').addEventListener('click', closeDrawer);
       const current = getComputedStyle(document.documentElement)
         .getPropertyValue('--sidebar-w')
         .trim();
-      localStorage.setItem('web-vibe:sidebar-width', parseInt(current, 10));
+      localStorage.setItem('vibedeck:sidebar-width', parseInt(current, 10));
     } catch {}
   });
 })();

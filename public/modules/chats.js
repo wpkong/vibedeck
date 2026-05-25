@@ -166,6 +166,34 @@ function renderSessionItem(s) {
     }, 0);
   });
 
+  // Double-click session title to rename
+  const titleEl = li.querySelector('.session-title');
+  titleEl.addEventListener('dblclick', (e) => {
+    e.stopPropagation(); // prevent opening the chat
+    const current = s.title || '';
+    const newTitle = prompt('新标题', current);
+    if (newTitle && newTitle.trim() && newTitle.trim() !== current) {
+      const trimmed = newTitle.trim();
+      api(`/api/projects/${state.current}/sessions`, {
+        method: 'PATCH',
+        body: { adapter: s.adapter || 'claude', sessionId: s.id, title: trimmed },
+      }).then(() => {
+        s.title = trimmed;
+        renderSessionList();
+        // Sync to any open Chat tab bound to this session
+        for (const [tid, chat] of state.chats) {
+          if (chat.sessionId === s.id && chat.adapter === (s.adapter || 'claude')) {
+            chat.title = trimmed;
+            if (chat.ws && chat.ws.readyState === 1) {
+              chat.ws.send(JSON.stringify({ type: 'rename_title', title: trimmed }));
+            }
+          }
+        }
+        renderChatTabs();
+      }).catch(() => {});
+    }
+  });
+
   li.addEventListener('click', () => openHistoryChatTab(s));
   return li;
 }
@@ -830,6 +858,12 @@ export function handleWSMessage(msg, sessionRef) {
       }
       break;
     }
+    case 'env_updated': {
+      if (s && msg.envPresetName) {
+        s.envPresetName = msg.envPresetName;
+      }
+      break;
+    }
     case 'detached': break;
     case 'ai_title':
       if (s) applyChatTitle(msg.title, s);
@@ -1193,8 +1227,12 @@ export function applyChatTitle(title, s) {
   persistChatState();
 }
 
-export function renameChat(_oldId, _newId) {
-  // No-op stub for TaskManager architecture.
+export function renameChat(taskId, newTitle) {
+  const s = state.chats.get(taskId);
+  if (!s) return;
+  if (s.ws && s.ws.readyState === 1) {
+    s.ws.send(JSON.stringify({ type: 'rename_title', title: newTitle }));
+  }
 }
 
 export function setBusy(busy, chatId) {
@@ -1443,6 +1481,14 @@ if (tabContextMenu) {
     if (!item) return;
     const action = item.dataset.action;
     const taskId = tabContextMenu.dataset.taskId;
+    if (action === 'rename-title' && taskId) {
+      const s = state.chats.get(taskId);
+      const current = s?.title || '';
+      const newTitle = prompt('新标题', current);
+      if (newTitle && newTitle.trim() && newTitle.trim() !== current) {
+        renameChat(taskId, newTitle.trim());
+      }
+    }
     if (action === 'copy-task-id' && taskId) {
       navigator.clipboard.writeText(taskId).catch(() => {});
     }
