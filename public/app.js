@@ -1,24 +1,6 @@
 // vibedeck frontend entry point. Imports all modules to register their
 // side-effects (event listeners, initialisation IIFEs) then boots the app.
 
-// One-time migration: old web-vibe: localStorage keys → vibedeck:
-(function migrateWebVibeKeys() {
-  try {
-    if (localStorage.getItem('__vibedeck_migrated')) return;
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith('web-vibe:')) {
-        const newKey = 'vibedeck:' + key.slice('web-vibe:'.length);
-        if (localStorage.getItem(newKey) === null) {
-          localStorage.setItem(newKey, localStorage.getItem(key));
-        }
-        localStorage.removeItem(key);
-      }
-    }
-    localStorage.setItem('__vibedeck_migrated', '1');
-  } catch {}
-})();
-
 import { initI18n, applyI18n } from './modules/i18n.js';
 initI18n();
 
