@@ -67,6 +67,11 @@ async function scanSessionMeta(file) {
       if (o.timestamp && !out.firstTs) {
         out.firstTs = o.timestamp;
       }
+      // custom-title (user-renamed) has highest priority — always overwrite
+      if (o.type === 'custom-title' && typeof o.customTitle === 'string' && o.customTitle) {
+        out.title = o.customTitle;
+      }
+      // ai-title (SDK auto-generated) — only use if no custom-title found yet
       if (o.type === 'ai-title' && !out.title) {
         // SDK writes "aiTitle" to JSONL, but the in-memory message uses "title"
         const t = o.title || o.aiTitle;
@@ -80,9 +85,6 @@ async function scanSessionMeta(file) {
           if (t) out.firstUser = t;
         }
       }
-      // Stop once we have both title and firstTs — the rest is irrelevant for
-      // the session list.
-      if (out.title && out.firstTs) break;
     }
   } catch {}
   if (!out.title && out.firstUser) {
@@ -776,6 +778,37 @@ router.delete('/sessions', async (req, res) => {
     await deleteSessionForAdapter(adapter, proj.path, sessionId);
 
     res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// PATCH /api/projects/:id/sessions — rename a session title
+router.route('/sessions').patch(async (req, res) => {
+  const proj = getProject(req.params.id);
+  if (!proj) return res.status(404).json({ error: 'project not found' });
+
+  const { adapter, sessionId, title } = req.body;
+  if (!adapter || !sessionId) {
+    return res.status(400).json({ error: 'adapter and sessionId are required' });
+  }
+  const trimmed = String(title || '').slice(0, 120).trim();
+  if (!trimmed) {
+    return res.status(400).json({ error: 'title is required' });
+  }
+
+  try {
+    // Persist to Claude SDK session file
+    if (adapter === 'claude') {
+      const { renameSession } = await import('@anthropic-ai/claude-agent-sdk');
+      await renameSession(sessionId, trimmed, { dir: proj.path });
+    }
+
+    // If there's a hot Task with this sessionId, update it too
+    const t = findTaskBySessionId(proj.id, adapter, sessionId);
+    if (t) t.setTitle(trimmed);
+
+    res.json({ ok: true, title: trimmed });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

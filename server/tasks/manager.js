@@ -136,6 +136,34 @@ export class Task {
     _scheduleSave();
   }
 
+  /** Inject/update environment variables for this task mid-conversation.
+   *  Propagates to the adapter so the next send() uses the new env. */
+  setEnvVars(envPresetName, envVars) {
+    this.envPresetName = envPresetName || null;
+    this.envVars = envVars || null;
+    if (this.adapter) {
+      this.adapter.env = expandEnvVars(envVars) || null;
+    }
+    _scheduleSave();
+  }
+
+  /** Rename this task's title. Broadcasts to all attached chats and, for
+   *  Claude sessions, persists the custom title to the SDK's JSONL file. */
+  setTitle(title) {
+    const trimmed = String(title || '').slice(0, 120).trim();
+    if (!trimmed) return;
+    this.title = trimmed;
+    _scheduleSave();
+    // Broadcast so all attached chats see the new title immediately
+    this._broadcast({ type: 'task_meta', title: trimmed, sessionId: this.sessionId });
+    // Persist to Claude SDK session file (best-effort, async)
+    if (this.adapterId === 'claude' && this.sessionId && this.project?.path) {
+      import('@anthropic-ai/claude-agent-sdk').then(({ renameSession }) => {
+        renameSession(this.sessionId, trimmed, { dir: this.project.path }).catch(() => {});
+      });
+    }
+  }
+
   /** Record a plan file discovered during this task's session. */
   addPlanFile(filename) {
     if (typeof filename !== 'string' || !filename.endsWith('.md')) return false;
@@ -183,11 +211,15 @@ export class Task {
     if (evt && evt.type === 'ai_title' && typeof evt.title === 'string' && evt.title) {
       this.title = evt.title;
       _scheduleSave();
+      // Also broadcast task_meta so the frontend tab title bar always updates
+      this._broadcast({ type: 'task_meta', title: this.title, sessionId: this.sessionId });
     }
     // Fallback: use first user message as title if none set yet
     if (evt && evt.type === 'user' && !this.title && evt.text) {
       this.title = evt.text.slice(0, 60);
       _scheduleSave();
+      // Broadcast so tab bar updates from '新对话' to the provisional title
+      this._broadcast({ type: 'task_meta', title: this.title, sessionId: this.sessionId });
     }
     this.lastActiveAt = Date.now();
 

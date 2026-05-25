@@ -192,6 +192,20 @@ export function attachChatWS(server, opts = {}) {
         return;
       }
 
+      if (msg.type === 'set_env') {
+        task.setEnvVars(msg.envPresetName || null, msg.envVars || null);
+        // Broadcast env update so all attached clients see the change
+        safeSend({ type: 'env_updated', taskId: task.id, envPresetName: task.envPresetName });
+        return;
+      }
+
+      if (msg.type === 'rename_title') {
+        const newTitle = String(msg.title || '').trim();
+        if (!newTitle) { safeSend({ type: 'error', message: 'title is required' }); return; }
+        task.setTitle(newTitle);
+        return;
+      }
+
       if (msg.type === 'tool_approve') {
         console.log('[vibe/chat] tool_approve received:', msg.toolUseId, 'behavior:', msg.behavior);
         const ok = task.resolveApproval(msg.toolUseId, {

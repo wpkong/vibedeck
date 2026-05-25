@@ -9,7 +9,7 @@ import os from 'node:os';
 import { AIAdapter } from './base.js';
 
 function findBinary() {
-  if (process.env.WEB_VIBE_DEEPSEEK_BIN) return process.env.WEB_VIBE_DEEPSEEK_BIN;
+  if (process.env.VIBEDECK_DEEPSEEK_BIN) return process.env.VIBEDECK_DEEPSEEK_BIN;
   const r = spawnSync('which', ['deepseek-tui'], { encoding: 'utf8' });
   if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
   return null;

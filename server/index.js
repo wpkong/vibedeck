@@ -19,9 +19,12 @@ import proxy, { pathProxyMiddleware, handleLegacyUrlParam, attachProxyWS } from 
 import themes from './routes/themes.js';
 import { projectsRouter as tasksOnProjects, byIdRouter as tasksById } from './routes/tasks.js';
 import { attachChatWS } from './routes/chat.js';
+import { attachTerminalWS } from './routes/terminal.js';
+import terminalRoutes from './routes/terminals.js';
 import { loadConfig, getProject } from './config.js';
 import { listAdapters } from './adapters/index.js';
 import { setProjectResolver, hydrateFromDisk } from './tasks/manager.js';
+import { hydrateTermSessions, setTermProjectResolver } from './terminal/manager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,6 +66,7 @@ export function createApp() {
   app.use('/api/projects/:id/functions', functions);
   app.use('/api/logs', logs);
 app.use('/api/themes', themes);
+  app.use(terminalRoutes);
   app.use('/api', agentOutput);
 
   // URL proxy
@@ -96,9 +100,9 @@ app.use('/api/themes', themes);
 export async function startServer(opts = {}) {
   const cfg = loadConfig();
 
-  const envPort = process.env.WEB_VIBE_PORT ? Number(process.env.WEB_VIBE_PORT) : null;
+  const envPort = process.env.VIBEDECK_PORT ? Number(process.env.VIBEDECK_PORT) : null;
   const PORT = opts.port ?? envPort ?? cfg.port ?? 5174;
-  const HOST = opts.host ?? process.env.WEB_VIBE_HOST ?? '0.0.0.0';
+  const HOST = opts.host ?? process.env.VIBEDECK_HOST ?? '0.0.0.0';
 
   if (opts.defaultAdapter) {
     cfg.defaultAdapter = opts.defaultAdapter;
@@ -111,15 +115,24 @@ export async function startServer(opts = {}) {
   setProjectResolver((id) => getProject(id));
   const restored = hydrateFromDisk();
 
+  // TerminalManager: wire up project resolver and hydrate from disk
+  setTermProjectResolver((id) => getProject(id));
+  const restoredTerms = hydrateTermSessions();
+
   const app = createApp();
   const server = http.createServer(app);
   const chatWss = attachChatWS(null, { path: '/ws' });
+  const termWss = attachTerminalWS(null, { path: '/ws/term' });
   const { wss: proxyWss, resolveTarget: resolveProxyTarget, pipeProxy } = attachProxyWS(null);
 
   server.on('upgrade', (request, socket, head) => {
     if (request.url === '/ws' || request.url.startsWith('/ws?')) {
       chatWss.handleUpgrade(request, socket, head, (ws) => {
         chatWss.emit('connection', ws, request);
+      });
+    } else if (request.url === '/ws/term' || request.url.startsWith('/ws/term?')) {
+      termWss.handleUpgrade(request, socket, head, (ws) => {
+        termWss.emit('connection', ws, request);
       });
     } else {
       const targetUrl = resolveProxyTarget(request);
@@ -140,6 +153,7 @@ export async function startServer(opts = {}) {
       console.log(`[vibe] listening on http://${HOST}:${PORT}`);
       console.log(`[vibe] adapters available: ${available}`);
       if (restored > 0) console.log(`[vibe] hydrated ${restored} task(s) from ~/.vibedeck/tasks.json`);
+      if (restoredTerms > 0) console.log(`[vibe] hydrated ${restoredTerms} terminal(s) from ~/.vibedeck/terminals.json`);
       if (cfg.projects.length === 0) {
         console.log('[vibe] no projects configured yet — add one in the UI');
       } else {

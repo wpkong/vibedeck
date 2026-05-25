@@ -69,7 +69,7 @@ export class KimiAdapter extends AIAdapter {
       return this.session;
     }
 
-    const executable = process.env.WEB_VIBE_KIMI_BIN || 'kimi';
+    const executable = process.env.VIBEDECK_KIMI_BIN || 'kimi';
     info('kimi', 'creating new session', { workDir: this.projectPath || process.cwd(), sessionId: this.sessionId || null, executable });
 
     // Read CLI config to respect user's default_model / default_thinking settings
