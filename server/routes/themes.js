@@ -22,7 +22,9 @@ router.get('/', (_req, res) => {
       const filePath = join(THEMES_DIR, ent.name);
       const content = readFileSync(filePath, 'utf8');
       // Extract the `name` field from the default export.
-      const nameMatch = content.match(/"name"\s*:\s*"([^"]+)"/) || content.match(/name\s*:\s*'([^']+)'/);
+      const nameMatch = content.match(/name\s*:\s*"([^"]+)"/) ||
+                        content.match(/name\s*:\s*'([^']+)'/) ||
+                        content.match(/"name"\s*:\s*"([^"]+)"/);
       const name = nameMatch ? nameMatch[1] : id;
       themes.push({ id, name, file: ent.name });
     }

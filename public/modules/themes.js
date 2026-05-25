@@ -15,10 +15,10 @@ import { $, clamp } from './core.js';
 // ---------------------------------------------------------------------------
 // Storage keys (with migration from old "style" keys)
 // ---------------------------------------------------------------------------
-const OLD_STYLES_KEY = 'web-vibe:styles';
-const OLD_ACTIVE_STYLE_KEY = 'web-vibe:active-style';
-const THEMES_KEY = 'web-vibe:themes';
-const ACTIVE_THEME_KEY = 'web-vibe:active-theme';
+const OLD_STYLES_KEY = 'vibedeck:styles';
+const OLD_ACTIVE_STYLE_KEY = 'vibedeck:active-style';
+const THEMES_KEY = 'vibedeck:themes';
+const ACTIVE_THEME_KEY = 'vibedeck:active-theme';
 
 // Migrate old keys on first access.
 (function migrateKeys() {
@@ -198,7 +198,7 @@ export async function applyTheme(id) {
   } else if (wasTerminal) {
     // Switching away from terminal — restore saved colour scheme.
     try {
-      const saved = localStorage.getItem('web-vibe:theme');
+      const saved = localStorage.getItem('vibedeck:theme');
       const mode = (saved === 'light' || saved === 'dark' || saved === 'auto') ? saved : 'auto';
       const sysLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
       const isLight = mode === 'light' || (mode === 'auto' && sysLight);
@@ -343,7 +343,7 @@ function varsToCss(vars) {
 
 function loadSavedFontSizes() {
   try {
-    const raw = localStorage.getItem('web-vibe:font-sizes');
+    const raw = localStorage.getItem('vibedeck:font-sizes');
     if (raw) {
       const parsed = JSON.parse(raw);
       // Backward compat: old px values (>2) → divide by base.
