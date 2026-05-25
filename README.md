@@ -32,6 +32,12 @@ Your code stays local. Your AI credentials stay local. The browser is just a win
 | **Git-native** | Multi-repo awareness (root + subdirectories). See status, log, diff — including synthesized diffs for untracked files. |
 | **Interactive permissions** | Tool calls (file edits, bash commands) can be approved or denied interactively. Switch between `acceptEdits`, `plan`, `bypassPermissions`, and `default` modes on the fly. |
 
+## Screenshots
+
+| Desktop | Mobile |
+|---------|--------|
+| ![Desktop Screenshot](assets/screenshot-desktop.png) | ![Mobile Screenshot](assets/screenshot-mobile.jpg) |
+
 ## Feature Highlights
 
 ### 🤖 Multi-Adapter AI Support

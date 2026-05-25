@@ -1352,6 +1352,29 @@ body[data-drawer="open"] #sidebar { transform: translateX(0); }
   z-index: 1;
 }
 .session-list-head h3 { margin: 0; font-size: calc(14px * var(--ui-font-scale, 1)); font-weight: 600; }
+
+/* Mobile: hide session list title and show only + on new chat button */
+.session-list-head h3 { display: none; }
+.session-list-head { justify-content: flex-end; }
+#btn-new-chat {
+  font-size: 0;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#btn-new-chat::before { content: "+"; font-size: calc(18px * var(--ui-font-scale, 1)); line-height: 1; }
+
+@media (min-width: 768px) {
+  .session-list-head h3 { display: block; }
+  .session-list-head { justify-content: space-between; }
+  #btn-new-chat { font-size: inherit; width: auto; height: auto; padding: revert; border-radius: revert; display: revert; }
+  #btn-new-chat::before { content: none; }
+}
+
 .session-head-right {
   display: flex;
   align-items: center;
